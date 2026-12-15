@@ -20,6 +20,8 @@ export interface AppConfig {
   rapidOCRTimeoutSeconds: number;
   translationTimeoutSeconds: number;
   autoDirection: boolean;
+  targetLanguage: ResolvedDirection;
+  ocrLanguage: "default" | "th";
   systemPrompt: string;
   glossary: string;
   persistentOCR: boolean;
@@ -192,6 +194,8 @@ export const defaultConfig: AppConfig = {
   rapidOCRTimeoutSeconds: 15,
   translationTimeoutSeconds: 60,
   autoDirection: true,
+  targetLanguage: "to-zh",
+  ocrLanguage: "default",
   systemPrompt: "",
   glossary: "",
   persistentOCR: true,
@@ -240,6 +244,8 @@ function normalizeLoadedConfig(loaded: Partial<AppConfig> | null | undefined): A
   return {
     ...defaultConfig,
     ...loaded,
+    targetLanguage: loaded?.targetLanguage === "to-en" || loaded?.targetLanguage === "to-th" ? loaded.targetLanguage : "to-zh",
+    ocrLanguage: loaded?.ocrLanguage === "th" ? "th" : "default",
     uiLanguage: loaded?.uiLanguage === "en" ? "en" : "zh-CN",
     theme: loaded?.theme === "dark" ? "dark" : "light",
     provider: loaded?.provider === "codex" ? "codex" : "openai-compatible",
@@ -717,7 +723,7 @@ async function streamFallbackTranslation(direction: TranslationDirection, genera
   const directImage = inputMode ? inputMode === "image" : (await loadConfig()).directImageInput;
   if (!directImage) emitFallback("ocr-start", { generation });
   await delay(80);
-  const resolvedDirection: "to-zh" | "to-en" = direction === "to-en" ? "to-en" : "to-zh";
+  const resolvedDirection = direction === "auto" ? "to-zh" : direction;
   emitFallback("translation-direction", { generation, direction: resolvedDirection });
   if (directImage) {
     emitFallback("text-regions", { generation, source: "image", text: "", blocks: [] } satisfies TextRegionsEvent);
@@ -732,10 +738,11 @@ async function streamFallbackTranslation(direction: TranslationDirection, genera
   } satisfies OCRResultEvent);
   emitFallback("translation-start", { generation });
 
-  const tokens =
-    direction === "to-en"
-      ? ["Neutral", "\n", "Negative", "\n", "Positive"]
-      : ["\u4e2d\u6027", "\n", "\u8d1f\u9762", "\n", "\u6b63\u9762"];
+  const tokens = {
+    "to-en": ["Neutral", "\n", "Negative", "\n", "Positive"],
+    "to-th": ["เป็นกลาง", "\n", "เชิงลบ", "\n", "เชิงบวก"],
+    "to-zh": ["中性", "\n", "负面", "\n", "正面"]
+  }[resolvedDirection];
 
   for (const token of tokens) {
     emitFallback("translation-token", { generation, token });

@@ -58,6 +58,55 @@ func TestVisionRejectsInvalidInput(t *testing.T) {
 	}
 }
 
+func TestVisionThaiTargetsAndTerminology(t *testing.T) {
+	for _, tc := range []struct {
+		direction, resolved       Direction
+		header, body, instruction string
+	}{
+		{DirectionAuto, DirectionToChinese, "zh", "总金额 1,250 泰铢", "mixed Thai-English documents use [[to-zh]]"},
+		{DirectionToEnglish, DirectionToEnglish, "en", "Total 1,250 baht", "into English"},
+		{DirectionToThai, DirectionToThai, "th", "ยอดรวม 1,250 บาท", "into Thai"},
+		{DirectionToThai, DirectionToThai, "zh", "ยอดรวม", "into Thai"},
+	} {
+		t.Run(string(tc.direction)+"-"+tc.header, func(t *testing.T) {
+			requests := make(chan openai.ChatCompletionRequest, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req openai.ChatCompletionRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+					http.Error(w, "bad request", 400)
+					return
+				}
+				requests <- req
+				writeBoundaryChunk(w, "[[to-", "")
+				writeBoundaryChunk(w, tc.header+"]]\r\n", "")
+				writeBoundaryChunk(w, tc.body, "stop")
+				fmt.Fprint(w, "data: [DONE]\n\n")
+			}))
+			defer server.Close()
+			opts := Options{APIKey: "test", BaseURL: server.URL, Model: "deepseek-v4-flash", Glossary: "ยอดรวม -> 总金额", SystemPrompt: "ใช้ภาษาทางการ"}
+			client := NewOpenAICompatible(opts)
+			image := testScreenshot(t)
+			for i := 0; i < 2; i++ {
+				var output string
+				var resolved Direction
+				err := client.TranslateImage(context.Background(), image, tc.direction, func(d Direction) { resolved = d }, func(token string) { output += token })
+				require.NoError(t, err)
+				require.Equal(t, tc.resolved, resolved)
+				require.Equal(t, tc.body, output)
+				if i == 0 {
+					req := <-requests
+					require.Equal(t, image, req.Messages[1].MultiContent[1].ImageURL.URL)
+					for _, rule := range []string{tc.instruction, "Thai script", opts.Glossary, opts.SystemPrompt} {
+						require.Contains(t, req.Messages[0].Content, rule)
+					}
+				}
+			}
+			require.Empty(t, requests)
+		})
+	}
+}
+
 func TestImageTranslationHandlesHeaderOnlyAndMissingHeaders(t *testing.T) {
 	for _, test := range []struct {
 		name      string

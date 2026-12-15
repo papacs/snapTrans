@@ -6,40 +6,16 @@ export interface ParsedTranslationOutput {
   lines: string[];
 }
 
-export type TranslationDirection = "to-zh" | "to-en";
+export type TranslationDirection = "to-zh" | "to-en" | "to-th";
 
 // detectDirectionForText decides the translation direction based on the
 // dominant script in the OCR text: Chinese-dominated text is translated to
 // English, otherwise to Chinese.
 export function detectDirectionForText(text: string): TranslationDirection {
-  const sample = text.trim();
-  if (!sample) {
-    return "to-zh";
-  }
-
-  const characters = Array.from(sample);
-  const total = Math.max(1, characters.length);
-  let hanCount = 0;
-  let latinCount = 0;
-
-  for (const char of characters) {
-    if (/\s/.test(char)) {
-      continue;
-    }
-    if (/[\p{Script=Han}]/u.test(char)) {
-      hanCount += 1;
-    } else if (/[A-Za-z]/.test(char)) {
-      latinCount += 1;
-    }
-  }
-
-  if (hanCount / total > 0.35) {
-    return "to-en";
-  }
-  if (latinCount / total > 0.35) {
-    return "to-zh";
-  }
-  return "to-zh";
+  const sample = Array.from(text.replace(/\s/g, ""));
+  const han = sample.filter(char => /\p{Script=Han}/u.test(char)).length;
+  const thai = sample.filter(char => /\p{Script=Thai}/u.test(char) && /\p{L}/u.test(char)).length;
+  return han > thai && han / sample.length > 0.35 ? "to-en" : "to-zh";
 }
 
 export function parseTranslationOutput(rawText: string, regionCount?: number): ParsedTranslationOutput {
@@ -203,10 +179,11 @@ function normalizeComparableText(text: string): string {
 }
 
 function hasNaturalLanguage(text: string): boolean {
-  return /[\p{Script=Han}A-Za-z]/u.test(text);
+  return /[\p{Script=Han}A-Za-zก-ฮ]/u.test(text);
 }
 
 function isTargetLanguageText(text: string, direction: TranslationDirection, sourceText: string): boolean {
+  if (direction === "to-th") return /[ก-ฮ]/u.test(text);
   const hasHan = /[\p{Script=Han}]/u.test(text);
   const hasLatin = /[A-Za-z]/.test(text);
   if (direction === "to-zh") {
@@ -229,7 +206,7 @@ function normalizeDuplicateText(text: string): string {
     .trim()
     .toLowerCase()
     .replace(/https?:\/\/\S+/g, "")
-    .replace(/[^\p{Script=Han}a-z0-9]+/gu, "");
+    .replace(/[^\p{Script=Han}\p{Script=Thai}a-z0-9]+/gu, "");
 }
 
 function leadingListIndex(text: string): string | null {

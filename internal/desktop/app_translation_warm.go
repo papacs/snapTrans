@@ -104,10 +104,13 @@ func (a *App) prewarmCaptureConnection(mode string) {
 				// exact thread only after WarmReply receives that known shape.
 				err = codex.Warm(ctx, cfg.CodexPath, cfg.CodexModel)
 			} else {
-				// Guess the usual target without reading the screen. A different
-				// direction or prompt cannot reuse this unused conversation.
+				// Only automatic mode needs a prediction before we have the text.
+				direction := translator.NormalizeDirection(cfg.TargetLanguage)
+				if cfg.AutoDirection {
+					direction = translator.DirectionToChinese
+				}
 				client := translator.NewOpenAICompatible(translationTaskOptions(cfg))
-				err = client.WarmTranslation(ctx, translator.DirectionToChinese)
+				err = client.WarmTranslation(ctx, direction)
 			}
 			if err != nil && parent.Err() == nil && !errors.Is(err, context.Canceled) && a.log != nil {
 				a.log.Errorf("Codex warm-up failed: %v", err)

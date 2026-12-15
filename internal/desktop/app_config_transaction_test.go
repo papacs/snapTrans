@@ -25,6 +25,20 @@ func configTransactionApp(t *testing.T) *App {
 	return app
 }
 
+func TestFailedThaiPreparationPreservesConfiguration(t *testing.T) {
+	app := configTransactionApp(t)
+	previous := app.cfg
+	next := previous
+	next.OCRLanguage = "th"
+	next.RapidOCRPath = filepath.Join(t.TempDir(), "custom.exe")
+	require.NoError(t, os.WriteFile(next.RapidOCRPath, []byte("fixture"), 0600))
+	require.ErrorContains(t, app.SaveConfig(next), "Thai OCR requires")
+	require.Equal(t, previous, app.cfg)
+	saved, err := app.configStore.Load()
+	require.NoError(t, err)
+	require.Equal(t, previous, saved)
+}
+
 func TestConfigCommitInvalidatesOldWorkBeforePublishingNewSettings(t *testing.T) {
 	app := configTransactionApp(t)
 	old, cancelOld := app.newProcessingContext(0)

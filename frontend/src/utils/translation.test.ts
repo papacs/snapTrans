@@ -10,6 +10,9 @@ import type { OCRBlock } from "./selection";
 const block = (text: string): OCRBlock => ({ text, x: 0, y: 0, width: 0.2, height: 0.1 });
 
 describe("detectDirectionForText", () => {
+  it.each(["ใบแจ้งหนี้", "Total ยอดรวม 1,250 บาท", "合计金额 ยอดรวม"])("targets Chinese for %s", text => {
+    expect(detectDirectionForText(text)).toBe("to-zh");
+  });
   it("translates Chinese-dominated text to English", () => {
     expect(detectDirectionForText("\u5982\u679c\u5c1a\u672a\u5b89\u88c5 Wails\uff0c\u4e5f\u53ef\u4ee5\u7528\u6a21\u62df\u622a\u56fe")).toBe("to-en");
   });
@@ -29,6 +32,13 @@ describe("detectDirectionForText", () => {
 });
 
 describe("parseTranslationOutput", () => {
+  it("only overlays Thai text when the target is Thai", () => {
+    const parsed = parseTranslationOutput("[1] ยอดรวม 1,250 บาท\n[2] Total\n[3] 总金额\n[4] ๑๒๓", 4);
+    const labels = ["Total", "Total", "Total", "123"].map((source, i) =>
+      translationForOCRBlock(i, block(source), parsed, 4, "to-th"));
+    expect(labels).toEqual(["ยอดรวม 1,250 บาท", "", "", ""]);
+  });
+
   it("preserves legitimate Begin and End labels while filtering explicit delimiters", () => {
     const parsed = parseTranslationOutput("[1] Begin\n[2] End\n[3] ---END---\n[4] OCR_TEXT_END", 4);
     expect(parsed.indexed).toEqual({ 1: "Begin", 2: "End" });

@@ -9,6 +9,9 @@ import (
 // SaveSettings keeps the OS toggle and configuration in one save operation.
 // If configuration/hotkey validation fails, restore the previous OS state.
 func (a *App) SaveSettings(next config.Config, autoStart bool) error {
+	if err := a.prepareOCR(next); err != nil {
+		return err
+	}
 	return a.saveSettings(next, autoStart, a.IsAutoStartEnabled, a.SetAutoStart)
 }
 

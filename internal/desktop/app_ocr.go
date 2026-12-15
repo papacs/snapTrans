@@ -12,12 +12,24 @@ import (
 )
 
 type ocrWorkerSettings struct {
-	path    string
-	timeout int
+	path     string
+	timeout  int
+	language string
 }
 
 func workerSettings(cfg config.Config) ocrWorkerSettings {
-	return ocrWorkerSettings{cfg.RapidOCRPath, cfg.RapidOCRTimeoutSeconds}
+	return ocrWorkerSettings{cfg.RapidOCRPath, cfg.RapidOCRTimeoutSeconds, cfg.OCRLanguage}
+}
+
+// Only a user-initiated settings save may fetch models. Never hold the
+// configuration lock or change OS settings during a download.
+func (a *App) prepareOCR(cfg config.Config) error {
+	if cfg.OCRLanguage != "th" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(a.lifetimeContext(), 60*time.Second)
+	defer cancel()
+	return ocr.PrepareThaiOCR(ctx, cfg.WithDefaults().RapidOCRPath)
 }
 
 func (a *App) syncOCRWorker(cfg config.Config) {
@@ -30,7 +42,7 @@ func (a *App) syncOCRWorker(cfg config.Config) {
 	}
 	var next *ocr.Worker
 	if cfg.PersistentOCR {
-		next = ocr.NewRapidOCRWorker(cfg.RapidOCRPath, time.Duration(cfg.RapidOCRTimeoutSeconds)*time.Second)
+		next = ocr.NewWorkerForLanguage(cfg.RapidOCRPath, time.Duration(cfg.RapidOCRTimeoutSeconds)*time.Second, cfg.OCRLanguage)
 	}
 	a.ocrWorker, a.ocrWorkerConfig = next, settings
 	a.mu.Unlock()
@@ -164,6 +176,7 @@ func (a *App) runOCR(ctx context.Context, cfg config.Config, data string) (ocr.R
 		mode = "oneshot"
 		oneShotStarted := time.Now()
 		fallback := ocr.NewRapidOCR(cfg.RapidOCRPath, time.Duration(cfg.RapidOCRTimeoutSeconds)*time.Second)
+		fallback.Language = cfg.OCRLanguage
 		result, err := fallback.ExtractResult(ctx, data)
 		oneShotElapsed = time.Since(oneShotStarted)
 		return result, err

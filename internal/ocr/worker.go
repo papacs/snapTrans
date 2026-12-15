@@ -24,6 +24,7 @@ import (
 // Keeping the process alive avoids the per-selection cold start.
 type Worker struct {
 	executable string
+	language   string
 	timeout    time.Duration
 
 	mu           sync.Mutex
@@ -43,11 +44,16 @@ type Worker struct {
 }
 
 func NewRapidOCRWorker(path string, timeout time.Duration) *Worker {
+	return NewWorkerForLanguage(path, timeout, "default")
+}
+
+func NewWorkerForLanguage(path string, timeout time.Duration, language string) *Worker {
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
 	return &Worker{
 		executable: path,
+		language:   language,
 		timeout:    timeout,
 		startGate:  newWorkerGate(),
 		runGate:    newWorkerGate(),
@@ -143,7 +149,10 @@ func (w *Worker) startProcess(ctx context.Context) error {
 
 	// Startup cancellation is handled explicitly below. The child must not be
 	// tied to the short-lived warm-up context after it reports ready.
-	cmd := newRapidOCRWorkerCommand(context.Background(), resolved)
+	cmd, err := workerCommand(context.Background(), resolved, w.language)
+	if err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -228,12 +237,18 @@ func (w *Worker) startProcess(ctx context.Context) error {
 	return nil
 }
 
-func newRapidOCRWorkerCommand(ctx context.Context, resolvedExecutable string) *exec.Cmd {
+func workerCommand(ctx context.Context, resolvedExecutable, language string) (*exec.Cmd, error) {
 	cmd := exec.CommandContext(ctx, resolvedExecutable, "--ensureAscii=1")
 	cmd.Dir = filepath.Dir(resolvedExecutable)
-	configureOCRRuntime(cmd)
+	if language == "th" {
+		if err := configureThaiOCR(cmd); err != nil {
+			return nil, err
+		}
+	} else {
+		configureOCRRuntime(cmd)
+	}
 	configureOCRCommand(cmd)
-	return cmd
+	return cmd, nil
 }
 
 // Run submits the image data URL and returns the parsed result. It waits

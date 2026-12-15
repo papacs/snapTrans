@@ -4,6 +4,17 @@ The snapTrans Windows portable package includes
 [RapidOCR-json v0.2.0](https://github.com/hiroi-sora/RapidOCR-json), distributed
 under the MIT License.
 
+## Optional Thai recognition data
+
+Selecting Thai OCR downloads the PP-OCRv5 Thai mobile recognition model and
+its matching dictionary directly from RapidAI on ModelScope. See the
+[versioned model registry](https://github.com/RapidAI/RapidOCR/blob/v3.10.0/python/rapidocr/default_models.yaml)
+and [RapidOCR model notices](https://github.com/RapidAI/RapidOCR/blob/main/python/MODEL_LICENSES.md).
+The portable archive does not contain these optional files. For compatibility
+with the bundled runtime, snapTrans changes the verified model copy's ONNX
+IR declaration from 10 to 8 and adds the same CPU session settings used by
+the stock model cache. The graph, opset, weights and dictionary are unchanged.
+
 ## RapidOCR-json
 
 MIT License

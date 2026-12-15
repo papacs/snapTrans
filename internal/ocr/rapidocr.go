@@ -30,6 +30,7 @@ type Block = textregion.Block
 
 type RapidOCR struct {
 	ExecutablePath string
+	Language       string
 	Timeout        time.Duration
 }
 
@@ -68,6 +69,11 @@ func (r *RapidOCR) ExtractResult(ctx context.Context, imageDataURL string) (Resu
 	// The bundled engine accepts base64 over stdin. A single-use worker avoids
 	// narrow Windows argv corrupting Unicode temp paths, and never writes the
 	// screenshot to disk. Keep the CLI path for custom executables.
+	if r.Language == "th" {
+		worker := NewWorkerForLanguage(resolvedExecutable, r.Timeout, r.Language)
+		defer worker.Close()
+		return worker.Run(ctx, imageDataURL)
+	}
 	if strings.EqualFold(filepath.Base(resolvedExecutable), stockOCRRuntimeProfile.executable.name) {
 		digest, _, hashErr := hashOCRRuntimeAsset(resolvedExecutable, stockOCRRuntimeProfile.executable.size, nil)
 		if hashErr == nil && digest == stockOCRRuntimeProfile.executable.digest {

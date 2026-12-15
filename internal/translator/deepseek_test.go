@@ -78,6 +78,9 @@ func TestTryFastTranslationDeclinesMixedUnknownText(t *testing.T) {
 }
 
 func TestDetectDirectionChoosesByDominantScript(t *testing.T) {
+	for _, source := range []string{"ใบแจ้งหนี้", "Total ยอดรวม 1,250 บาท", "合计金额 ยอดรวม"} {
+		require.Equal(t, DirectionToChinese, DetectDirection(source))
+	}
 	require.Equal(t, DirectionToEnglish, DetectDirection("\u5982\u679c\u5c1a\u672a\u5b89\u88c5 Wails\uff0c\u4e5f\u53ef\u4ee5\u7528\u6a21\u62df\u622a\u56fe"))
 	require.Equal(t, DirectionToChinese, DetectDirection("Neutral\nNegative\nPositive"))
 	require.Equal(t, DirectionToChinese, DetectDirection("30\n42\n100"))
@@ -85,9 +88,31 @@ func TestDetectDirectionChoosesByDominantScript(t *testing.T) {
 }
 
 func TestNormalizeDirectionSupportsAuto(t *testing.T) {
+	require.Equal(t, DirectionToThai, NormalizeDirection(" to-th "))
 	require.Equal(t, DirectionAuto, NormalizeDirection("auto"))
 	require.Equal(t, DirectionToEnglish, NormalizeDirection("to-en"))
 	require.Equal(t, DirectionToChinese, NormalizeDirection("garbage"))
+}
+
+func TestThaiTargetSkipsBilingualShortcutsAndKeepsInstructions(t *testing.T) {
+	_, ok := TryFastTranslation("Cancel", DirectionToThai)
+	require.False(t, ok)
+	for _, options := range []Options{{}, {Source: "selection"}, {Provider: "codex", FastTranslation: true}} {
+		options.Glossary = "发票 -> ใบแจ้งหนี้"
+		options.SystemPrompt = "ใช้ภาษาทางการ"
+		client := NewOpenAICompatible(options)
+		source := "发票\nCancel"
+		for _, request := range []openai.ChatCompletionRequest{
+			client.translationRequest(source, DirectionToThai),
+			client.missingTranslationRequest(source, []numberedOCRLine{{Index: 2, Text: "Cancel"}}, DirectionToThai),
+		} {
+			prompt := request.Messages[0].Content
+			require.Contains(t, prompt, "Thai")
+			require.Contains(t, prompt, options.Glossary)
+			require.Contains(t, prompt, options.SystemPrompt)
+			require.Contains(t, request.Messages[1].Content, "[2] Cancel")
+		}
+	}
 }
 
 func TestLooksLikeMissingOCRRequestDetectsAssistantChatter(t *testing.T) {

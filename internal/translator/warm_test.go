@@ -33,7 +33,7 @@ func TestTranslationRepairRetainsFullContextAndExactWarmInstructions(t *testing.
 func TestTranslationWarmInstructionsMatchActualRequestWithoutSourceText(t *testing.T) {
 	for _, fast := range []bool{false, true} {
 		for _, source := range []string{"", "selection"} {
-			for _, direction := range []Direction{DirectionToChinese, DirectionToEnglish} {
+			for _, direction := range []Direction{DirectionToChinese, DirectionToEnglish, DirectionToThai} {
 				options := Options{Provider: "codex", Model: "gpt-6-luna", FastTranslation: fast,
 					CodexReasoningEffort: "high", Source: source, Glossary: "release=发布", SystemPrompt: "Use a formal tone."}
 				original := NewOpenAICompatible(options)

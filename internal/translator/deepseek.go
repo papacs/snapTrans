@@ -35,6 +35,7 @@ type Direction string
 const (
 	DirectionToChinese Direction = "to-zh"
 	DirectionToEnglish Direction = "to-en"
+	DirectionToThai    Direction = "to-th"
 	DirectionAuto      Direction = "auto"
 )
 
@@ -48,6 +49,8 @@ func NormalizeDirection(value string) Direction {
 	switch Direction(strings.TrimSpace(value)) {
 	case DirectionToEnglish:
 		return DirectionToEnglish
+	case DirectionToThai:
+		return DirectionToThai
 	case DirectionAuto:
 		return DirectionAuto
 	default:
@@ -59,6 +62,7 @@ func NormalizeDirection(value string) Direction {
 // Chinese-dominated text is translated to English, otherwise to Chinese.
 func DetectDirection(text string) Direction {
 	hanCount := 0
+	thaiCount := 0
 	otherCount := 0
 	for _, char := range text {
 		if unicode.IsSpace(char) {
@@ -68,10 +72,14 @@ func DetectDirection(text string) Direction {
 			hanCount++
 		} else {
 			otherCount++
+			if unicode.Is(unicode.Thai, char) && unicode.IsLetter(char) {
+				thaiCount++
+			}
 		}
 	}
 	total := hanCount + otherCount
-	if total > 0 && float64(hanCount)/float64(total) > 0.35 {
+	// Avoid switching a Thai document to English because of a Chinese heading.
+	if hanCount > thaiCount && float64(hanCount)/float64(total) > 0.35 {
 		return DirectionToEnglish
 	}
 	return DirectionToChinese
@@ -354,6 +362,9 @@ func streamTranslationRequest(ctx context.Context, client *openai.Client, reques
 }
 
 func TryFastTranslation(sourceText string, direction Direction) (string, bool) {
+	if NormalizeDirection(string(direction)) == DirectionToThai {
+		return "", false
+	}
 	lines := nonEmptyOCRLines(sourceText)
 	translated := make([]string, 0, len(lines))
 	translations := fastTranslationsToChinese
@@ -495,11 +506,22 @@ type translationPromptSpec struct {
 }
 
 func translationPromptSpecForDirection(direction Direction) translationPromptSpec {
-	if NormalizeDirection(string(direction)) == DirectionToEnglish {
+	switch NormalizeDirection(string(direction)) {
+	case DirectionToThai:
+		return translationPromptSpec{
+			targetDescription:           "natural Thai (ภาษาไทย)",
+			userTarget:                  "Thai",
+			doNotLeaveUnchanged:         "Translate Chinese, English and other source languages into Thai script.",
+			shortTextRule:               "Translate even short labels and single words into Thai.",
+			examples:                    "Cancel -> ยกเลิก; 设置 -> การตั้งค่า",
+			targetLanguageUnchangedRule: "Keep existing Thai fragments and non-linguistic content unchanged.",
+			brandNameRule:               "Preserve brand names unless they have a standard Thai form.",
+		}
+	case DirectionToEnglish:
 		return translationPromptSpec{
 			targetDescription:           "concise English",
 			userTarget:                  "English",
-			doNotLeaveUnchanged:         "Do not leave Simplified Chinese natural-language text unchanged.",
+			doNotLeaveUnchanged:         "Do not leave Simplified Chinese natural-language text unchanged. Translate Thai too, including Thai in mixed-language lines.",
 			shortTextRule:               "Translate short Simplified Chinese words, labels, buttons, and menu items even when they are a single word.",
 			examples:                    "\u6d4b\u8bd5 -> test; \u53d6\u6d88 -> Cancel",
 			targetLanguageUnchangedRule: "If an input line is already English or has no natural-language text to translate, return it unchanged after the same [n] prefix.",
@@ -510,7 +532,7 @@ func translationPromptSpecForDirection(direction Direction) translationPromptSpe
 	return translationPromptSpec{
 		targetDescription:           "concise Simplified Chinese",
 		userTarget:                  "Simplified Chinese",
-		doNotLeaveUnchanged:         "Do not leave English natural-language text unchanged.",
+		doNotLeaveUnchanged:         "Do not leave English natural-language text unchanged. Translate Thai too, including mixed Thai-English lines.",
 		shortTextRule:               "Translate short English words, labels, buttons, and menu items even when they are a single word.",
 		examples:                    "test -> \u6d4b\u8bd5; Google Play -> Google Play (\u8c37\u6b4c\u5e94\u7528\u5546\u5e97)",
 		targetLanguageUnchangedRule: "If an input line is already Simplified Chinese or has no natural-language text to translate, return it unchanged after the same [n] prefix.",

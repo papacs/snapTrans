@@ -39,7 +39,7 @@ export interface OverlayLayout {
 export function preserveSourceIdentity(text: string): boolean {
   return (
     (/@[A-Za-z0-9_]+/.test(text) && text.length < 90) ||
-    /^[^\p{Script=Han}A-Za-z]*[\d,.]+\s*[kKmM万亿]?\s*$/u.test(text.trim()) ||
+    /^[^\p{Script=Han}\p{Script=Thai}A-Za-z]*[\d,.]+\s*[kKmM万亿]?\s*$/u.test(text.trim()) ||
     /^[QqlIt\d.,\s]{0,7}\s+\d[\d,.\s万亿kKmM]*$/u.test(text.trim())
   );
 }
@@ -218,7 +218,7 @@ export function wrapOverlayText(
     let line = "";
     const tokens =
       paragraph.match(
-        /[A-Za-z0-9]+(?:['’./:@_-][A-Za-z0-9]+)*[，。！？、：；）】》」』”’.,!?;:]*|\s+|[（【《「『“‘]*[^\s][，。！？、：；）】》」』”’.,!?;:]*/gu,
+        /[A-Za-z0-9]+(?:['’./:@_-][A-Za-z0-9]+)*[，。！？、：；）】》」』”’.,!?;:]*|\s+|[（【《「『“‘]*[^\s]\p{M}*[，。！？、：；）】》」』”’.,!?;:]*/gu,
       ) ?? [];
     for (const token of tokens) {
       if (
@@ -234,7 +234,7 @@ export function wrapOverlayText(
       }
       if (!token.trim()) continue;
       // Only break a word when the word itself cannot fit the column.
-      for (const char of Array.from(token)) {
+      for (const char of token.match(/\P{M}\p{M}*|\p{M}+/gu) ?? []) {
         if (
           line &&
           measure(line + char, fontSize) >
@@ -258,7 +258,7 @@ function ellipsize(
 ): string {
   let value = text.trimEnd();
   while (value && measure(value + "…", fontSize) > width)
-    value = Array.from(value).slice(0, -1).join("");
+    value = value.replace(/\P{M}\p{M}*$|^\p{M}+$/u, "");
   return value + "…";
 }
 function joinTranslation(parts: string[]): string {
