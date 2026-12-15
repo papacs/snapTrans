@@ -286,6 +286,9 @@ func (a *App) emitSettingsOpen() {
 }
 
 func (a *App) SaveConfig(next config.Config) error {
+	if err := a.prepareOCR(next); err != nil {
+		return err
+	}
 	a.configMu.Lock()
 	defer a.configMu.Unlock()
 	return a.saveConfig(next)

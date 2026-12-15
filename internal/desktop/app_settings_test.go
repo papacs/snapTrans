@@ -74,6 +74,12 @@ func TestOCRCacheReusesOnlyMatchingSuccessfulRecognition(t *testing.T) {
 	cache.Clear()
 	_, _ = cache.Run(context.Background(), cfg, "new-image", extract)
 	require.Equal(t, 4, calls)
+	cfg.OCRLanguage = "th"
+	_, _ = cache.Run(context.Background(), cfg, "new-image", extract)
+	require.Equal(t, 5, calls)
+	cfg.TargetLanguage = "to-en"
+	_, _ = cache.Run(context.Background(), cfg, "new-image", extract)
+	require.Equal(t, 5, calls)
 }
 func TestOCRCacheDoesNotRetainErrorsOrLateResults(t *testing.T) {
 	var cache ocrResultCache

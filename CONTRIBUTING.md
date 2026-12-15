@@ -18,6 +18,19 @@ Thanks for considering contributing to snapTrans.
 - Desktop dev run: `wails dev`
 - Desktop build: `wails build`
 
+### Optional Thai OCR smoke test (Windows)
+
+Use a synthetic PNG with three large, high-contrast Tahoma lines. Include
+`ใบแจ้งหนี้`, `ยอดรวม 1,250 บาท` and `Invoice No. 1234` on separate lines.
+The test downloads the pinned model and dictionary into a temporary cache
+and compares persistent and one-shot recognition. It makes no translation requests.
+
+```powershell
+$env:SNAPTRANS_THAI_TEST_IMAGE = (Resolve-Path ./thai-test.png).Path
+$env:SNAPTRANS_OCR_EXE = (Resolve-Path ./build/bin/RapidOCR-json_v0.2.0/RapidOCR-json.exe).Path
+go test -count=1 -run '^TestLocalThaiOCR$' ./internal/ocr
+```
+
 ## Guidelines
 
 - Keep the immediate screenshot-to-translation flow as the top priority.

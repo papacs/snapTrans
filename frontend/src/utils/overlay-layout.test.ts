@@ -4,6 +4,7 @@ import {
   buildSourceRegions,
   layoutTranslations,
   wrapOverlayText,
+  preserveSourceIdentity,
   approximateTextWidth,
   type SourceRegion,
   type OverlayBlock,
@@ -14,6 +15,13 @@ import {
   paintTranslationOverlay,
 } from "./overlay-painter";
 import type { OCRBlock } from "./selection";
+
+it("keeps Thai combining marks with their letters and translates labels ending in amounts", () => {
+  expect(preserveSourceIdentity("ยอดรวม 1,250")).toBe(false);
+  const lines = wrapOverlayText("หนี้ที่ต้องชำระ", 12, 10, text => text.length * 10);
+  expect(lines.join("")).toBe("หนี้ที่ต้องชำระ");
+  expect(lines.some(line => /^\p{M}/u.test(line))).toBe(false);
+});
 
 const response = [
   "[1] Tibo@thsottiaux·8小时",

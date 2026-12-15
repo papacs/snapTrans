@@ -28,6 +28,8 @@ const backendMocks = vi.hoisted(() => {
     rapidOCRTimeoutSeconds: 15,
     translationTimeoutSeconds: 60,
     autoDirection: false,
+    targetLanguage: "to-zh" as "to-zh" | "to-en" | "to-th",
+    ocrLanguage: "default" as "default" | "th",
     persistentOCR: true,
     autoCopy: false,
     systemPrompt: "",
@@ -2331,7 +2333,7 @@ describe("App capture cancellation", () => {
     backendMocks.emit("translation-direction", { generation: 1, direction: "to-en" });
     await flushPromises();
     expect(wrapper.get("[data-testid='ocr-block']").attributes("style")).toBe(style);
-    expect(wrapper.get("button[aria-label='Reverse translation direction']").attributes("title")).toContain("Chinese to English");
+    expect(wrapper.get("button[aria-label='Reverse translation direction']").attributes("title")).toBe("翻译成英文");
     await wrapper.get("[data-testid='reply-from-result']").trigger("click");
     await flushPromises();
     expect(backendMocks.startTextAction).toHaveBeenCalledWith(expect.objectContaining({ text: "Original" }));
@@ -2687,6 +2689,62 @@ describe("App capture cancellation", () => {
     const labels = wrapper.findAll("[data-testid='ocr-block']");
     expect(labels.length).toBeGreaterThan(0);
     expect(labels.every((label) => label.text() !== "\u5e7d\u7075")).toBe(true);
+  });
+
+  it("keeps the OCR language independent of the translation target and switches back to auto", async () => {
+    backendMocks.isDesktop = true;
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get("button[aria-label='Settings']").trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-testid="settings-tab-translation"]').trigger("click");
+    await wrapper.get('[data-testid="target-language"]').setValue("to-en");
+    await wrapper.get('[data-testid="ocr-language"]').setValue("th");
+    expect(wrapper.text()).toContain("ModelScope");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(backendMocks.saveConfig).toHaveBeenCalledWith(expect.objectContaining({
+      autoDirection: false, targetLanguage: "to-en", ocrLanguage: "th"
+    }), expect.any(Boolean));
+    await wrapper.get("button[aria-label='Settings']").trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-testid="target-language"]').setValue("auto");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+    expect(backendMocks.saveConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      autoDirection: true, ocrLanguage: "th"
+    }), expect.any(Boolean));
+  });
+
+  it("submits Thai on release, shows the overlay and resets a temporary reversal on the next capture", async () => {
+    backendMocks.loadConfig.mockResolvedValueOnce({ ...backendMocks.defaultConfig, targetLanguage: "to-th" });
+    const wrapper = mount(App);
+    await flushPromises();
+    const capture = async () => {
+      await wrapper.get("button[aria-label='Capture']").trigger("click");
+      await flushPromises();
+      const layer = wrapper.get("section.cursor-crosshair");
+      await layer.trigger("mousedown", { clientX: 20, clientY: 20 });
+      await layer.trigger("mouseup", { clientX: 300, clientY: 100 });
+      await flushPromises();
+    };
+    await capture();
+    expect(backendMocks.translateRegion).toHaveBeenLastCalledWith(expect.anything(), "to-th", 1);
+    backendMocks.emit("translation-direction", { generation: 1, direction: "to-th" });
+    backendMocks.emit("ocr-result", { generation: 1, blocks: [{ text: "Cancel", x: 0.1, y: 0.1, width: 0.7, height: 0.5 }] });
+    backendMocks.emit("translation-token", { generation: 1, token: "[1] ยกเลิก" });
+    backendMocks.emit("translation-done", { generation: 1 });
+    await flushPromises();
+    expect(wrapper.get('[data-testid="ocr-block"]').text()).toContain("ยกเลิก");
+    await wrapper.get("button[aria-label='Reverse translation direction']").trigger("click");
+    await flushPromises();
+    expect(backendMocks.translateRegion).toHaveBeenLastCalledWith(expect.anything(), "to-zh", 2);
+    backendMocks.emit("translation-done", { generation: 2 });
+    await flushPromises();
+    await wrapper.get("button[aria-label='Close']").trigger("click");
+    await flushPromises();
+    await capture();
+    expect(backendMocks.translateRegion).toHaveBeenLastCalledWith(expect.anything(), "to-th", expect.any(Number));
   });
 
   it("uses the backend-resolved direction when auto direction is enabled", async () => {

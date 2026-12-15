@@ -417,7 +417,7 @@ export function wrapTranslationText(text: string, fontSize: number, width: numbe
   let current = "";
   let currentUnits = 0;
 
-  for (const char of Array.from(text.trim())) {
+  for (const char of text.trim().match(/\P{M}\p{M}*|\p{M}+/gu) ?? []) {
     const unit = characterUnit(char);
     if (current && currentUnits + unit > unitsPerLine) {
       lines.push(current);
@@ -633,7 +633,7 @@ function normalizedTextLength(text: string): number {
 }
 
 function hasNaturalLanguage(text: string): boolean {
-  return /[\p{Script=Han}A-Za-z]/u.test(text);
+  return /[\p{Script=Han}A-Za-zก-ฮ]/u.test(text);
 }
 
 function clamp(value: number, min: number, max: number): number {

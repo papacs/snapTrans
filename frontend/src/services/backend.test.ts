@@ -3,6 +3,15 @@ import { showCaptureWindow, warmReply, beginScrollingScreenshot, cancelScrolling
 
 afterEach(() => { delete window.go; delete window.runtime; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe("native boundary", () => {
+ it("normalizes legacy and unknown language settings while preserving Thai preferences", async () => {
+  const load = vi.fn().mockResolvedValueOnce({autoDirection:false})
+    .mockResolvedValueOnce({targetLanguage:"invalid", ocrLanguage:"invalid"})
+    .mockResolvedValueOnce({autoDirection:false, targetLanguage:"to-th", ocrLanguage:"th"});
+  window.go = {desktop:{App:{LoadConfig:load}}} as unknown as Window["go"];
+  await expect(loadConfig()).resolves.toMatchObject({autoDirection:false, targetLanguage:"to-zh", ocrLanguage:"default"});
+  await expect(loadConfig()).resolves.toMatchObject({autoDirection:true, targetLanguage:"to-zh", ocrLanguage:"default"});
+  await expect(loadConfig()).resolves.toMatchObject({autoDirection:false, targetLanguage:"to-th", ocrLanguage:"th"});
+ });
  it("checks capture identity before showing the prepared screenshot", async () => {
   const show = vi.fn(async () => {});
   const scopedShow = vi.fn(async (_captureId: number) => false);

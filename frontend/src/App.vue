@@ -127,11 +127,8 @@ const viewport = reactive({ width: window.innerWidth, height: window.innerHeight
 const resultActionsSize = reactive({ width: 320, height: 40 });
 let resultActionsResizeObserver: ResizeObserver | null = null;
 const translationText = ref("");
-const translationDirection = ref<TranslationDirection>("to-zh");
+const translationDirection = ref<AppConfig["targetLanguage"]>("to-zh");
 const manualDirection = ref(false);
-const resolvedTranslationDirection = computed<"to-zh" | "to-en">(() =>
-  translationDirection.value === "to-en" ? "to-en" : "to-zh"
-);
 const currentCropDataUrl = ref("");
 const lastImageRegion = ref<SelectionRegion | null>(null);
 const translationInputOverride = ref<"ocr" | undefined>();
@@ -205,6 +202,13 @@ const originalPreviewHeld = ref(false);
 const isDesktop = hasWailsBackend();
 const config = reactive<AppConfig>({ ...defaultConfig });
 const savedConfig = reactive<AppConfig>({ ...defaultConfig });
+const targetPreference = computed<TranslationDirection>({
+  get: () => config.autoDirection ? "auto" : config.targetLanguage,
+  set: value => {
+    config.autoDirection = value === "auto";
+    if (value !== "auto") config.targetLanguage = value;
+  }
+});
 watch(() => [config.provider, config.apiKey, config.baseURL, config.model, config.codexPath, config.codexModel, config.codexReasoningEffort, config.directImageInput], () => {
   connectionTestSequence += 1;
   testStatus.value = "idle";
@@ -454,9 +458,18 @@ const resultProgressLabel = computed(() => {
   return phase.value === "processing" ? usesImageInput.value ? "准备图片中..." : "识别文字中..." : "翻译中...";
 });
 
-const reverseDirectionTitle = computed(() =>
-  translationDirection.value === "to-zh" ? "Reverse: translate Chinese to English" : "Reverse: translate English to Chinese"
-);
+const alternateTarget = computed<AppConfig["targetLanguage"]>(() => {
+  if (translationDirection.value !== "to-zh") return "to-zh";
+  return !savedConfig.autoDirection && savedConfig.targetLanguage === "to-th" ? "to-th" : "to-en";
+});
+const reverseDirectionTitle = computed(() => {
+  const en = settingsLocale.value === "en";
+  switch (alternateTarget.value) {
+    case "to-th": return en ? "Translate into Thai" : "翻译成泰语";
+    case "to-en": return en ? "Translate into English" : "翻译成英文";
+    case "to-zh": return en ? "Translate into Chinese" : "翻译成中文";
+  }
+});
 
 // Pixel colors do not change while text streams over the frozen capture.
 const sampledPaletteCache = new Map<string, { palette: ReturnType<typeof translationPaletteForColor>; foregroundColor: SampledColor | null }>();
@@ -494,7 +507,7 @@ const sourceRegions = computed(() => {
   return buildSourceRegions(textBlocks.value, rect, insets, Boolean(capture.value?.selectedText));
 });
 const overlayLayoutCache = new WeakMap<SourceRegion, OverlayBlock>();
-const overlayLayout = computed(() => layoutTranslations(sourceRegions.value, textBlocks.value, parsedTranslation.value, resolvedTranslationDirection.value, textMeasurer(), overlayLayoutCache));
+const overlayLayout = computed(() => layoutTranslations(sourceRegions.value, textBlocks.value, parsedTranslation.value, translationDirection.value, textMeasurer(), overlayLayoutCache));
 const nativeBackdrops = computed(() => {
   const rect=resultRect.value;
   if(!rect || !capture.value?.selectedText) return [];
@@ -614,7 +627,7 @@ onMounted(async () => {
       if (!isActiveWorkflow(payload) || manualDirection.value) {
         return;
       }
-      translationDirection.value = payload.direction === "to-en" ? "to-en" : "to-zh";
+      if (payload.direction !== "auto") translationDirection.value = payload.direction;
     }),
     onBackendEvent<GenerationEvent>("translation-start", (payload) => {
       if (!isActiveWorkflow(payload)) {
@@ -814,6 +827,7 @@ async function startCapture(payload: CapturePayload): Promise<void> {
   expandedTranslation.value = false;
   screenshotNotice.value = "";
   manualDirection.value = false;
+  translationDirection.value = savedConfig.autoDirection ? "to-zh" : savedConfig.targetLanguage;
   lastImageRegion.value = null;
   currentCropDataUrl.value = "";
   workflowGeneration.value += 1;
@@ -1206,7 +1220,7 @@ async function reverseTranslationDirection(): Promise<void> {
   }
 
   manualDirection.value = true;
-  translationDirection.value = translationDirection.value === "to-zh" ? "to-en" : "to-zh";
+  translationDirection.value = alternateTarget.value;
   textBlocks.value = [];
   resetTranslationText();
   errorMessage.value = "";
@@ -1544,7 +1558,7 @@ async function saveSettings(): Promise<void> {
   } catch (error) {
     settingsSaving.value = false;
     if (session === settingsSession && settingsOpen.value) {
-      settingsError.value = error instanceof Error ? error.message : "Failed to save settings";
+      settingsError.value = error instanceof Error ? error.message : String(error || "Failed to save settings");
     }
   }
 }
@@ -2137,16 +2151,28 @@ function replyFromResult(): void {
                 </div>
               </div>
 
-        <div class="grid gap-2 sm:grid-cols-2">
-        <label class="settings-toggle">
-          <span class="min-w-0 pr-3">
-            <span class="settings-toggle-title">{{ settingsText.detectDirection }}</span>
-            <span class="settings-toggle-description">{{ settingsText.detectDirectionDescription }}</span>
-          </span>
-          <input v-model="config.autoDirection" class="peer sr-only" type="checkbox" />
-          <span class="settings-switch" aria-hidden="true" />
-        </label>
+        <div class="mb-4 grid gap-3 sm:grid-cols-2">
+          <label class="settings-field">
+            <span class="settings-label">{{ settingsText.targetLanguage }}</span>
+            <select v-model="targetPreference" class="settings-input" data-testid="target-language">
+              <option value="auto">{{ settingsText.detectDirection }}</option>
+              <option value="to-zh">简体中文</option>
+              <option value="to-en">English</option>
+              <option value="to-th">ไทย · {{ settingsLocale === "en" ? "Thai" : "泰语" }}</option>
+            </select>
+            <span v-if="config.autoDirection" class="settings-help">{{ settingsText.detectDirectionDescription }}</span>
+          </label>
+          <label class="settings-field">
+            <span class="settings-label">{{ settingsText.ocrLanguage }}</span>
+            <select v-model="config.ocrLanguage" class="settings-input" data-testid="ocr-language">
+              <option value="default">{{ settingsText.ocrDefault }}</option>
+              <option value="th">{{ settingsText.ocrThai }}</option>
+            </select>
+            <span class="settings-help">{{ config.ocrLanguage === "th" && isDesktop ? settingsText.ocrDownload : settingsText.ocrLanguageHelp }}</span>
+          </label>
+        </div>
 
+        <div class="grid gap-2 sm:grid-cols-2">
         <label class="settings-toggle">
           <span class="min-w-0 pr-3">
             <span class="settings-toggle-title">{{ settingsText.copyAutomatically }}</span>

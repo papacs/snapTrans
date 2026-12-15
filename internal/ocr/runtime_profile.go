@@ -23,6 +23,14 @@ type ocrRuntimeAsset struct {
 	name, digest string
 	size         int64
 	model        bool
+	sourceDir    string // optional language packs live outside the application folder
+}
+
+func (asset ocrRuntimeAsset) path(defaultDir string) string {
+	if asset.sourceDir != "" {
+		return filepath.Join(asset.sourceDir, asset.name)
+	}
+	return filepath.Join(defaultDir, asset.name)
 }
 
 type ocrRuntimeProfile struct {
@@ -88,7 +96,7 @@ func applyOCRRuntimeProfile(cmd *exec.Cmd, cacheRoot string, profile ocrRuntimeP
 	source := filepath.Join(filepath.Dir(cmd.Path), "models")
 	expected := make([]ocrRuntimeAsset, 0, len(profile.files))
 	for _, file := range profile.files {
-		original, configured, err := hashOCRRuntimeAsset(filepath.Join(source, file.name), file.size, metadata)
+		original, configured, err := hashOCRRuntimeAsset(file.path(source), file.size, metadata)
 		if err != nil || original != file.digest {
 			return false, errOCRRuntimeUnsupported
 		}
@@ -193,7 +201,7 @@ func stageOCRRuntimeModels(source, parent, destination string, original, expecte
 		_ = os.Remove(stage)
 	}()
 	for _, file := range original {
-		if err := copyOCRRuntimeAsset(filepath.Join(source, file.name), filepath.Join(stage, file.name), file, metadata); err != nil {
+		if err := copyOCRRuntimeAsset(file.path(source), filepath.Join(stage, file.name), file, metadata); err != nil {
 			return err
 		}
 	}

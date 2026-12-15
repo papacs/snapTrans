@@ -13,8 +13,10 @@ import (
 )
 
 func TestRapidOCRCommandsDoNotCreateConsoleWindow(t *testing.T) {
+	worker, err := workerCommand(context.Background(), "RapidOCR-json.exe", "default")
+	require.NoError(t, err)
 	commands := []*exec.Cmd{
-		newRapidOCRWorkerCommand(context.Background(), `C:\RapidOCR\RapidOCR-json.exe`),
+		worker,
 		NewRapidOCRCommand(context.Background(), `C:\RapidOCR\RapidOCR-json.exe`, `C:\Temp\shot.png`),
 		NewRapidOCRCommandWithImagePathArg(context.Background(), `C:\RapidOCR\RapidOCR-json.exe`, `C:\Temp\shot.png`),
 	}

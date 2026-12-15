@@ -43,6 +43,12 @@ export interface SettingsMessages {
   keepOCRReadyDescription: string;
   translation: string;
   translationDescription: string;
+  targetLanguage: string;
+  ocrLanguage: string;
+  ocrDefault: string;
+  ocrThai: string;
+  ocrLanguageHelp: string;
+  ocrDownload: string;
   detectDirection: string;
   detectDirectionDescription: string;
   copyAutomatically: string;
@@ -121,8 +127,14 @@ const english: SettingsMessages = {
   keepOCRReadyDescription: "Faster first recognition with a small memory cost.",
   translation: "Translation",
   translationDescription: "Tune automatic behavior and terminology.",
-  detectDirection: "Detect direction",
-  detectDirectionDescription: "Choose Chinese or English from OCR text.",
+  targetLanguage: "Translate to",
+  ocrLanguage: "Local OCR language",
+  ocrDefault: "Default (Chinese + English)",
+  ocrThai: "Thai + English",
+  ocrLanguageHelp: "Direct image and selected text skip local OCR.",
+  ocrDownload: "First save downloads the Thai model from ModelScope (7.6 MiB). Requires bundled RapidOCR. Direct image skips OCR.",
+  detectDirection: "Automatic",
+  detectDirectionDescription: "Chinese to English, Thai and other languages to Simplified Chinese.",
   copyAutomatically: "Copy automatically",
   copyAutomaticallyDescription: "Copy each completed translation.",
   translationTimeout: "Translation timeout (s)",
@@ -193,8 +205,14 @@ const chinese: SettingsMessages = {
   keepOCRReadyDescription: "\u5360\u7528\u5c11\u91cf\u5185\u5b58\uff0c\u6362\u53d6\u66f4\u5feb\u7684\u9996\u6b21\u8bc6\u522b\u3002",
   translation: "\u7ffb\u8bd1",
   translationDescription: "\u8c03\u6574\u81ea\u52a8\u7ffb\u8bd1\u884c\u4e3a\u548c\u4e13\u7528\u672f\u8bed\u3002",
-  detectDirection: "\u81ea\u52a8\u8bc6\u522b\u8bed\u8a00",
-  detectDirectionDescription: "\u6839\u636e OCR \u5185\u5bb9\u81ea\u52a8\u9009\u62e9\u4e2d\u8bd1\u82f1\u6216\u82f1\u8bd1\u4e2d\u3002",
+  targetLanguage: "翻译目标语言",
+  ocrLanguage: "本地 OCR 识别语言",
+  ocrDefault: "默认（中文 + 英文）",
+  ocrThai: "泰语 + 英文",
+  ocrLanguageHelp: "直接看图和选词翻译会跳过本地 OCR。",
+  ocrDownload: "首次保存将从 ModelScope 下载泰语模型（约 7.6 MiB），需使用随包 RapidOCR。直接看图无需下载。",
+  detectDirection: "自动识别",
+  detectDirectionDescription: "中文译成英文，泰语等其他语言译成简体中文。",
   copyAutomatically: "\u81ea\u52a8\u590d\u5236",
   copyAutomaticallyDescription: "\u7ffb\u8bd1\u5b8c\u6210\u540e\u81ea\u52a8\u590d\u5236\u5230\u526a\u8d34\u677f\u3002",
   translationTimeout: "\u7ffb\u8bd1\u8d85\u65f6\uff08\u79d2\uff09",

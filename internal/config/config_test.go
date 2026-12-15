@@ -8,6 +8,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestTranslationAndOCRLanguageSettings(t *testing.T) {
+	store := NewStoreAt(filepath.Join(t.TempDir(), "config.json"), "")
+	require.NoError(t, os.WriteFile(store.Path, []byte(`{"autoDirection":false}`), 0600))
+	cfg, err := store.Load()
+	require.NoError(t, err)
+	require.False(t, cfg.AutoDirection)
+	require.Equal(t, "to-zh", cfg.TargetLanguage)
+	require.Equal(t, "default", cfg.OCRLanguage)
+	store.EnvPath = filepath.Join(t.TempDir(), ".env")
+	require.NoError(t, os.WriteFile(store.EnvPath, []byte("SNAPTRANS_AUTO_DIRECTION=true"), 0600))
+	for _, target := range []string{"to-th", "to-en"} {
+		cfg.TargetLanguage, cfg.OCRLanguage = target, "th"
+		require.NoError(t, store.Save(cfg))
+		got, err := store.Load()
+		require.NoError(t, err)
+		require.Equal(t, cfg, got)
+	}
+	cfg.TargetLanguage, cfg.OCRLanguage = "invalid", "../model"
+	require.Equal(t, "to-zh", cfg.WithDefaults().TargetLanguage)
+	require.Equal(t, "default", cfg.WithDefaults().OCRLanguage)
+}
+
 func TestLoadUsesEnvFallbackWhenConfigIsMissing(t *testing.T) {
 	temp := t.TempDir()
 	envPath := filepath.Join(temp, ".env")

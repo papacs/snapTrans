@@ -34,6 +34,8 @@ type Config struct {
 	RapidOCRTimeoutSeconds    int      `json:"rapidOCRTimeoutSeconds"`
 	TranslationTimeoutSeconds int      `json:"translationTimeoutSeconds"`
 	AutoDirection             bool     `json:"autoDirection"`
+	TargetLanguage            string   `json:"targetLanguage"`
+	OCRLanguage               string   `json:"ocrLanguage"`
 	SystemPrompt              string   `json:"systemPrompt"`
 	Glossary                  string   `json:"glossary"`
 	PersistentOCR             bool     `json:"persistentOCR"`
@@ -66,6 +68,8 @@ type persistedConfig struct {
 	RapidOCRTimeoutSeconds    int                `json:"rapidOCRTimeoutSeconds"`
 	TranslationTimeoutSeconds int                `json:"translationTimeoutSeconds"`
 	AutoDirection             *bool              `json:"autoDirection"`
+	TargetLanguage            string             `json:"targetLanguage"`
+	OCRLanguage               string             `json:"ocrLanguage"`
 	SystemPrompt              string             `json:"systemPrompt"`
 	Glossary                  string             `json:"glossary"`
 	PersistentOCR             *bool              `json:"persistentOCR"`
@@ -94,6 +98,8 @@ func (p persistedConfig) Config() Config {
 		RapidOCRTimeoutSeconds:    p.RapidOCRTimeoutSeconds,
 		TranslationTimeoutSeconds: p.TranslationTimeoutSeconds,
 		AutoDirection:             p.AutoDirection == nil || *p.AutoDirection,
+		TargetLanguage:            p.TargetLanguage,
+		OCRLanguage:               p.OCRLanguage,
 		SystemPrompt:              p.SystemPrompt,
 		Glossary:                  p.Glossary,
 		PersistentOCR:             p.PersistentOCR == nil || *p.PersistentOCR,
@@ -124,6 +130,8 @@ func Default() Config {
 		RapidOCRTimeoutSeconds:    15,
 		TranslationTimeoutSeconds: 60,
 		AutoDirection:             true,
+		TargetLanguage:            "to-zh",
+		OCRLanguage:               "default",
 		PersistentOCR:             true,
 		RecordHistory:             true,
 	}
@@ -238,6 +246,12 @@ func (s *Store) Save(cfg Config) error {
 
 func (c Config) WithDefaults() Config {
 	defaults := Default()
+	if c.TargetLanguage != "to-en" && c.TargetLanguage != "to-th" {
+		c.TargetLanguage = defaults.TargetLanguage
+	}
+	if c.OCRLanguage != "th" {
+		c.OCRLanguage = defaults.OCRLanguage
+	}
 	if c.Provider == "" {
 		c.Provider = defaults.Provider
 	}
@@ -349,7 +363,9 @@ func applyEnvFallback(cfg *Config, env map[string]string) {
 			cfg.TranslationTimeoutSeconds = parsed
 		}
 	}
-	if env["SNAPTRANS_AUTO_DIRECTION"] != "" {
+	// Legacy installations used the env flag. An explicit target saved by the
+	// language selector takes precedence over a leftover .env.sample default.
+	if cfg.TargetLanguage == "" && env["SNAPTRANS_AUTO_DIRECTION"] != "" {
 		if parsed, err := strconv.ParseBool(env["SNAPTRANS_AUTO_DIRECTION"]); err == nil {
 			cfg.AutoDirection = parsed
 		}
