@@ -50,6 +50,43 @@ func TestScreenshotPNGHandlesNarrowRows(t *testing.T) {
 	}
 }
 
+func TestOCRPNGCompressesMediumTextRegionsWithoutChangingPixels(t *testing.T) {
+	parent := solidFrame(1024, 640, color.RGBA{R: 248, G: 245, B: 241, A: 255})
+	for i := 0; i < 10; i++ {
+		draw.Draw(parent, image.Rect(100, 60+32*i, 400+i, 72+32*i), image.Black, image.Point{}, draw.Src)
+	}
+	frame := parent.SubImage(image.Rect(40, 20, 830, 500)).(*image.RGBA)
+	require.Equal(t, png.NoCompression, pngCompressionLevel(frame), "display capture keeps its own policy")
+	raw, err := EncodeOCRPNG(context.Background(), frame)
+	require.NoError(t, err)
+	require.Less(t, len(raw), 32<<10)
+	decoded, err := png.Decode(bytes.NewReader(raw))
+	require.NoError(t, err)
+	actual := image.NewRGBA(decoded.Bounds())
+	draw.Draw(actual, actual.Bounds(), decoded, decoded.Bounds().Min, draw.Src)
+	require.Equal(t, frame.Bounds().Size(), actual.Bounds().Size())
+	for y := 0; y < actual.Rect.Dy(); y++ {
+		require.Equal(t, frame.Pix[y*frame.Stride:y*frame.Stride+actual.Stride], actual.Pix[y*actual.Stride:(y+1)*actual.Stride])
+	}
+}
+
+func TestOCRPNGSkipsCompressionForTinyOrNoisyRegions(t *testing.T) {
+	tiny := solidFrame(180, 96, color.RGBA{A: 255})
+	noise := image.NewRGBA(image.Rect(0, 0, 500, 250))
+	random := rand.New(rand.NewSource(42))
+	for i := 0; i < len(noise.Pix); i += 4 {
+		v := random.Uint32()
+		noise.Pix[i], noise.Pix[i+1], noise.Pix[i+2], noise.Pix[i+3] = byte(v), byte(v>>8), byte(v>>16), 255
+	}
+	for _, frame := range []*image.RGBA{tiny, noise} {
+		want, err := EncodePNGBytes(frame)
+		require.NoError(t, err)
+		got, err := EncodeOCRPNG(context.Background(), frame)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+}
+
 func TestPNGEncodingKeepsAlphaAndSixteenBitFallback(t *testing.T) {
 	transparent := image.NewRGBA(image.Rect(0, 0, 2, 1))
 	transparent.SetRGBA(0, 0, color.RGBA{R: 128, A: 128})
@@ -108,6 +145,34 @@ func (ctx *cancelDuringPNGContext) Err() error {
 		return context.Canceled
 	}
 	return nil
+}
+
+func TestOCRAndVisionStopDuringImagePreparation(t *testing.T) {
+	frame := solidFrame(1800, 760, color.RGBA{G: 178, A: 255})
+	newContext := func() context.Context { return &cancelDuringPNGContext{Context: context.Background()} }
+	crop, err := CropForOCRContext(newContext(), frame, image.Rect(50, 20, 1600, 42))
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, crop)
+	url, err := EncodeVisionCropContext(newContext(), frame, frame.Bounds())
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, url)
+	partial, err := EncodeOCRPNG(newContext(), frame)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, partial)
+
+	// The next request reuses encoder state and must retain the exact RGB pixels.
+	region := frame.SubImage(image.Rect(38, 9, 1738, 717)).(*image.RGBA)
+	encoded, err := EncodeOCRPNG(context.Background(), region)
+	require.NoError(t, err)
+	require.Less(t, len(encoded), 100<<10)
+	decoded, err := png.Decode(bytes.NewReader(encoded))
+	require.NoError(t, err)
+	actual := image.NewRGBA(decoded.Bounds())
+	draw.Draw(actual, actual.Bounds(), decoded, decoded.Bounds().Min, draw.Src)
+	for y := 0; y < actual.Bounds().Dy(); y++ {
+		source := region.Pix[y*region.Stride : y*region.Stride+actual.Stride]
+		require.Equal(t, source, actual.Pix[y*actual.Stride:(y+1)*actual.Stride])
+	}
 }
 
 func BenchmarkScreenshotPNGFilters(b *testing.B) {

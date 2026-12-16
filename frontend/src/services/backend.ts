@@ -21,10 +21,12 @@ export interface AppConfig {
   translationTimeoutSeconds: number;
   autoDirection: boolean;
   targetLanguage: ResolvedDirection;
-  ocrLanguage: "default" | "th";
+  ocrLanguage: "default" | "th" | "auto";
   systemPrompt: string;
   glossary: string;
   persistentOCR: boolean;
+  ocrIdleMinutes: number;
+  lowMemoryMode: boolean;
   autoCopy: boolean;
   recordHistory: boolean;
 }
@@ -44,21 +46,30 @@ export interface CapturePayload {
   notice?: string;
 }
 
-export interface ScrollCaptureRegion {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
+// Scroll requests use desktop coordinates. Translation and reply use
+// frame-local coordinates. Both refer to the capture that was displayed.
+export type ScrollCaptureRegion = SelectionRegion;
 
 export interface SelectionRegion {
+  captureId?: number;
   x: number;
   y: number;
   width: number;
   height: number;
 }
 
-export interface TranslationRegion extends SelectionRegion { inputMode?: "ocr" | "image" }
+export interface TranslationRegion extends SelectionRegion {
+  inputMode?: "ocr" | "image";
+  ocrLanguage?: AppConfig["ocrLanguage"];
+  refresh?: boolean;
+}
+export type TranslationTiming = {
+  generation: number;
+  mode: "ocr" | "image" | "selection";
+  origin: "release" | "retry" | "selection";
+  milestone: "first_visible" | "done" | "error" | "partial" | "cancel";
+  elapsedMS: number;
+};
 
 export interface ManualScrollStatus {
   captureId?: number;
@@ -149,6 +160,8 @@ export interface HistoryEntry {
 }
 
 export interface EnvironmentStatus {
+  ocrStatus?: "verified" | "missing" | "custom" | "models" | "thai" | "unsupported" | "preview";
+  unavailableShortcuts?: string[];
   ocrReady: boolean;
   ocrDetail: string;
   apiKeyConfigured: boolean;
@@ -199,6 +212,8 @@ export const defaultConfig: AppConfig = {
   systemPrompt: "",
   glossary: "",
   persistentOCR: true,
+  ocrIdleMinutes: 5,
+  lowMemoryMode: false,
   recordHistory: true,
   autoCopy: false
 };
@@ -241,16 +256,20 @@ export async function loadConfig(): Promise<AppConfig> {
 }
 
 function normalizeLoadedConfig(loaded: Partial<AppConfig> | null | undefined): AppConfig {
+  const idleMinutes = loaded?.ocrIdleMinutes ?? defaultConfig.ocrIdleMinutes;
   return {
     ...defaultConfig,
     ...loaded,
     targetLanguage: loaded?.targetLanguage === "to-en" || loaded?.targetLanguage === "to-th" ? loaded.targetLanguage : "to-zh",
-    ocrLanguage: loaded?.ocrLanguage === "th" ? "th" : "default",
+    ocrLanguage: loaded?.ocrLanguage === "th" || loaded?.ocrLanguage === "auto" ? loaded.ocrLanguage : "default",
     uiLanguage: loaded?.uiLanguage === "en" ? "en" : "zh-CN",
     theme: loaded?.theme === "dark" ? "dark" : "light",
     provider: loaded?.provider === "codex" ? "codex" : "openai-compatible",
     directImageInput: loaded?.directImageInput === true,
     fastTranslation: loaded?.fastTranslation !== false,
+    persistentOCR: loaded?.persistentOCR !== false,
+    lowMemoryMode: loaded?.lowMemoryMode === true,
+    ocrIdleMinutes: [0, 1, 5, 15].includes(idleMinutes) ? idleMinutes : defaultConfig.ocrIdleMinutes,
     recordHistory: loaded?.recordHistory !== false,
     features: normalizeFeatures(loaded?.features)
   };
@@ -376,6 +395,11 @@ export async function cancelScrollingScreenshot(): Promise<void> {
   });
 }
 
+export async function requestSettings(): Promise<void> {
+  if (hasWailsBackend()) return window.go!.desktop!.App!.ShowSettings();
+  emitFallback("settings-open", {});
+}
+
 export async function showSettingsWindow(): Promise<void> {
   if (hasWailsBackend()) {
     await window.go!.desktop!.App!.ShowSettingsWindow();
@@ -396,7 +420,7 @@ export async function processImage(
 }
 
 export async function translateRegion(
-  region: SelectionRegion,
+  region: TranslationRegion,
   direction: TranslationDirection = "to-zh",
   generation = 0,
   inputMode?: "ocr" | "image"
@@ -406,11 +430,18 @@ export async function translateRegion(
     return;
   }
 
-  void streamFallbackTranslation(direction, generation, inputMode);
+  void streamFallbackTranslation(direction, generation, inputMode ?? region.inputMode);
 }
 
-export async function translateSelection(id: string, direction: TranslationDirection, generation: number): Promise<void> {
+export async function reportTranslationTiming(timing: TranslationTiming): Promise<void> {
+  if (!hasWailsBackend()) return;
+  const {generation, mode, origin, milestone, elapsedMS} = timing;
+  await window.go!.desktop!.App!.ReportTranslationTiming(generation, mode, origin, milestone, elapsedMS);
+}
+
+export async function translateSelection(id: string, direction: TranslationDirection, generation: number, refresh = false): Promise<void> {
   if (hasWailsBackend()) {
+    if (refresh) return window.go!.desktop!.App!.RefreshSelection(id, direction, generation);
     await window.go!.desktop!.App!.TranslateSelection(id, direction, generation);
     return;
   }
@@ -523,6 +554,7 @@ export async function getEnvironmentStatus(): Promise<EnvironmentStatus> {
 
   return {
     ocrReady: false,
+    ocrStatus: "preview",
     ocrDetail: "Browser preview does not run local OCR.",
     apiKeyConfigured: false,
     shortcut: defaultConfig.shortcutKey,

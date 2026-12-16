@@ -185,8 +185,12 @@ func encodePNGDataURL(frame image.Image) (string, int, error) {
 }
 
 func pngCompressionLevel(frame image.Image) png.CompressionLevel {
+	return adaptivePNGLevel(frame, 1_000_000)
+}
+
+func adaptivePNGLevel(frame image.Image, minPixels int64) png.CompressionLevel {
 	bounds := frame.Bounds()
-	if int64(bounds.Dx())*int64(bounds.Dy()) < 1_000_000 {
+	if int64(bounds.Dx())*int64(bounds.Dy()) < minPixels {
 		return png.NoCompression
 	}
 	// Probe small contiguous tiles with PNG's horizontal delta filter. Isolated
@@ -290,18 +294,18 @@ func encodePNGBytesContext(ctx context.Context, frame image.Image, level png.Com
 	encoder := png.Encoder{
 		CompressionLevel: level,
 	}
-	if err := encoder.Encode(pngContextWriter{ctx: ctx, writer: &buffer}, frame); err != nil {
+	if err := encoder.Encode(contextWriter{ctx: ctx, writer: &buffer}, frame); err != nil {
 		return nil, err
 	}
 	return buffer.Bytes(), nil
 }
 
-type pngContextWriter struct {
+type contextWriter struct {
 	ctx    context.Context
 	writer io.Writer
 }
 
-func (writer pngContextWriter) Write(data []byte) (int, error) {
+func (writer contextWriter) Write(data []byte) (int, error) {
 	if err := writer.ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -312,6 +316,15 @@ func (writer pngContextWriter) Write(data []byte) (int, error) {
 // used for full-screen captures.
 func EncodePNGBytes(frame image.Image) ([]byte, error) {
 	return encodePNGBytesWithLevel(frame, png.NoCompression)
+}
+
+// Unlike the display path, RapidOCR reads the PNG as base64 through a pipe.
+// Probe even medium crops to avoid sending hundreds of KB for a few lines.
+func EncodeOCRPNG(ctx context.Context, frame *image.RGBA) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return encodePNGBytesContext(ctx, frame, adaptivePNGLevel(frame, 64*1024))
 }
 
 func monitorForPoint(monitors []physicalMonitor, point image.Point) (physicalMonitor, bool) {

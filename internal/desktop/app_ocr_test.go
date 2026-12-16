@@ -40,7 +40,7 @@ func TestOCRDiagnosticsDistinguishCacheAndFallbackWithoutScreenContent(t *testin
 			cfg.RapidOCRPath = filepath.Join(t.TempDir(), "PRIVATE_LOCAL_PATH.exe")
 			const input = "PRIVATE_BASE64_IMAGE"
 			if mode == "cache" {
-				_, err := app.ocrCache.Run(context.Background(), cfg, input, func() (ocr.Result, error) {
+				_, err := app.ocrCache.Run(context.Background(), dataURLCacheKey(cfg, input), func() (ocr.Result, error) {
 					return ocr.Result{Text: "PRIVATE_CAPTURE_TEXT"}, nil
 				})
 				require.NoError(t, err)

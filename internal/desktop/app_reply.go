@@ -2,14 +2,12 @@ package desktop
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"image"
 	"sort"
 	"strings"
 
-	"snaptrans/internal/capture"
 	"snaptrans/internal/config"
 	"snaptrans/internal/hotkeys"
 )
@@ -62,15 +60,7 @@ func (a *App) replySource(ctx context.Context, cfg config.Config, request TextAc
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	cropped, _, err := cropTranslationRegion(frame, *request.Region)
-	if err != nil {
-		return "", err
-	}
-	encoded, err := capture.EncodePNGBytes(cropped)
-	if err != nil {
-		return "", err
-	}
-	result, err := a.runOCR(ctx, cfg, "data:image/png;base64,"+base64.StdEncoding.EncodeToString(encoded))
+	result, err := a.runRegionOCR(ctx, cfg, frame, *request.Region, 0)
 	if err != nil {
 		return "", err
 	}

@@ -12,7 +12,7 @@ function Get-SnapTransSourceDigest {
     $files += Get-ChildItem -LiteralPath $root -File | Where-Object { $_.Extension -eq '.go' -or $_.Name -in @('go.mod', 'go.sum', 'wails.json') }
     $frontend = Join-Path $root 'frontend'
     if (Test-Path -LiteralPath $frontend) {
-        $files += Get-ChildItem -LiteralPath $frontend -File | Where-Object { $_.Extension -in @('.json', '.ts', '.js', '.cjs') }
+        $files += Get-ChildItem -LiteralPath $frontend -File | Where-Object { $_.Extension -in @('.json', '.ts', '.js', '.cjs', '.html') }
     }
     # Framework/NLS and modern .NET/ICU sort punctuation differently. Build
     # identity must depend on source bytes, not the invoking PowerShell version.

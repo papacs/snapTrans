@@ -14,27 +14,19 @@ import (
 	"snaptrans/internal/translator"
 )
 
-func (a *App) startVisionRegion(cfg config.Config, frame image.Image, region TranslateRegionRequest, direction translator.Direction, generation int, epoch uint64) {
-	ctx, cancel := a.newProcessingContext(epoch)
-	if ctx == nil {
+func (a *App) processVisionRegion(ctx context.Context, cfg config.Config, frame image.Image, region TranslateRegionRequest, direction translator.Direction, generation int, started time.Time) {
+	dataURL, err := capture.EncodeVisionCropContext(ctx, frame, region.bounds(frame))
+	if ctx.Err() != nil {
 		return
 	}
-	go func() {
-		defer cancel()
-		started := time.Now()
-		dataURL, err := capture.EncodeVisionCrop(frame, image.Rect(region.X, region.Y, region.X+region.Width, region.Y+region.Height))
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil {
-			a.emitError("translation", err, generation)
-			return
-		}
-		if a.log != nil {
-			a.log.Infof("generation=%d input_mode=image image_prepare_ms=%d image_bytes=%d", generation, time.Since(started).Milliseconds(), len(dataURL)*3/4)
-		}
-		a.processVisionImage(ctx, cfg, dataURL, direction, generation, started)
-	}()
+	if err != nil {
+		a.emitError("translation", err, generation)
+		return
+	}
+	if a.log != nil {
+		a.log.Infof("generation=%d input_mode=image image_prepare_ms=%d image_bytes=%d", generation, time.Since(started).Milliseconds(), len(dataURL)*3/4)
+	}
+	a.processVisionImage(ctx, cfg, dataURL, direction, generation, started)
 }
 
 func (a *App) processVisionImage(ctx context.Context, cfg config.Config, dataURL string, direction translator.Direction, generation int, started time.Time) {

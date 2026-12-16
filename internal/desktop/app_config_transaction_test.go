@@ -198,10 +198,10 @@ func TestSettingsWaitForShutdownTransactionBeforeTouchingAutostart(t *testing.T)
 	started, finished := make(chan struct{}), make(chan error, 1)
 	go func() {
 		close(started)
-		finished <- app.saveSettings(app.cfg, true, func() (bool, error) {
+		finished <- app.saveSettings(app.cfg, true, func() (string, error) {
 			calls.Add(1)
-			return false, nil
-		}, func(bool) error { calls.Add(1); return nil })
+			return "", nil
+		}, func(string) error { calls.Add(1); return nil })
 	}()
 	<-started
 	require.Never(t, func() bool { return calls.Load() != 0 || len(finished) != 0 }, 100*time.Millisecond, 5*time.Millisecond)

@@ -22,6 +22,10 @@ import {
   X
 } from "lucide-vue-next";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { useResultTiming } from "./utils/result-timing";
+import FullTranslation from "./components/FullTranslation.vue";
+import RetranslateMenu from "./components/RetranslateMenu.vue";
+import EnvironmentChecks from "./components/EnvironmentChecks.vue";
 import SettingsNavigation from "./components/SettingsNavigation.vue";
 import ModelSettings from "./components/ModelSettings.vue";
 import ReplyPanel from "./components/ReplyPanel.vue";
@@ -53,7 +57,7 @@ import {
   minimizeWindow,
   onBackendEvent,
   openLogFolder,
-  processImage,
+  requestSettings,
   saveConfig,
   saveScreenshot,
   showCaptureWindow,
@@ -82,14 +86,15 @@ import {
   fitTranslationFontSize,
   isUsableSelection,
   mapCssRectToImageRect,
+  mapImageRectToCssRect,
   normalizeResultBox,
   normalizeRect,
-  sampleCanvasColor,
-  sampleCanvasForegroundColor,
+  sampleCanvasColors,
   selectionBadgePosition,
   translationPaletteForColor,
   wrapTranslationText,
   type Point,
+  type Size,
   type Rect,
   type SampledColor
 } from "./utils/selection";
@@ -101,7 +106,7 @@ import { canvasTextMeasurer, leadingMarkerInset, paintTranslationOverlay } from 
 import { nativeSelectionBackdrop } from "./utils/selection-backdrop";
 import { loadCaptureImage } from "./utils/capture-image";
 import { encodeTemporaryPNG, releaseCanvas } from "./utils/canvas";
-import { layoutPlainTranslation } from "./utils/plain-translation";
+import { createPlainLayout, layoutPlainTranslation, renderPlainTranslationImage, TranslationImageTooLarge } from "./utils/plain-translation";
 import { shortcutKeyFromKeyboardEvent } from "./utils/shortcut";
 import { toolbarPosition } from "./utils/annotations";
 import {
@@ -119,7 +124,7 @@ const resultPanelRef = ref<HTMLElement | null>(null);
 const resultActionsRef = ref<HTMLElement | null>(null);
 const phase = ref<Phase>("idle");
 const capture = ref<CapturePayload | null>(null);
-const dragStart = ref<Point | null>(null);
+const dragStart = ref<{ point: Point; bounds: Size } | null>(null);
 const selection = ref<Rect | null>(null);
 const resultRect = ref<Rect | null>(null);
 const textBlocks = ref<TextBlockPayload[]>([]);
@@ -129,10 +134,12 @@ let resultActionsResizeObserver: ResizeObserver | null = null;
 const translationText = ref("");
 const translationDirection = ref<AppConfig["targetLanguage"]>("to-zh");
 const manualDirection = ref(false);
-const currentCropDataUrl = ref("");
 const lastImageRegion = ref<SelectionRegion | null>(null);
-const translationInputOverride = ref<"ocr" | undefined>();
-const hasResultSource = computed(() => Boolean(capture.value?.selectedText || lastImageRegion.value || currentCropDataUrl.value));
+const translationInputOverride = ref<"ocr" | "image">();
+const ocrOverride = ref<AppConfig["ocrLanguage"]>();
+const previousResult = ref<ReturnType<typeof snapshotResult> | null>(null);
+watch(capture, () => { previousResult.value = null; }, {flush:"sync"});
+const hasResultSource = computed(() => Boolean(capture.value?.selectedText || lastImageRegion.value));
 const workflowGeneration = ref(0);
 let captureLoadSequence = 0;
 let captureImageAbort: AbortController | null = null;
@@ -198,6 +205,11 @@ const copiedImage = ref(false);
 const copyingGeneration = ref<number | null>(null);
 const savingScreenshotGeneration = ref<number | null>(null);
 const expandedTranslation = ref(false);
+const fullTranslationButton = ref<HTMLButtonElement>();
+function closeFullTranslation() {
+  expandedTranslation.value = false;
+  void nextTick(() => fullTranslationButton.value?.focus({ preventScroll: true }));
+}
 const originalPreviewHeld = ref(false);
 const isDesktop = hasWailsBackend();
 const config = reactive<AppConfig>({ ...defaultConfig });
@@ -279,6 +291,13 @@ function queueTranslationText(token: string): void {
     return;
   }
 
+  // Commit through the first readable text, including a split OCR row ID.
+  // Vue can paint it on the next frame. Batch subsequent deltas as before.
+  if (!cleanTranslationText.value) {
+    commitPendingTranslationText();
+    return;
+  }
+
   if (typeof globalThis.requestAnimationFrame === "function") {
     translationFrameUsesTimeout = false;
     translationFrame = globalThis.requestAnimationFrame(() => {
@@ -307,7 +326,9 @@ function flushTranslationText(): void {
   commitPendingTranslationText();
 }
 
+let layoutStream = createPlainLayout();
 function resetTranslationText(): void {
+  layoutStream = createPlainLayout();
   if (translationFrame !== null) {
     if (translationFrameUsesTimeout) {
       window.clearTimeout(translationFrame);
@@ -323,6 +344,9 @@ function resetTranslationText(): void {
 const parsedTranslation = computed(() => parseTranslationOutput(translationText.value, textBlocks.value.length || undefined));
 
 const cleanTranslationText = computed(() => {
+  // Vision has no numbered OCR protocol. Dates, quantities, list markers
+  // and blank lines belong to the document.
+  if (usesImageInput.value && !textBlocks.value.length) return translationText.value.replace(/\r\n?/g, "\n").trim();
   const parsed = parsedTranslation.value;
   // Repairs can arrive after later regions, or replace an earlier ID. Match
   // the overlay's latest values and source order when copying region results.
@@ -336,7 +360,7 @@ const plainTranslationCard = computed(() => {
   const rect = resultRect.value;
   if (!rect || textBlocks.value.length || !cleanTranslationText.value) return null;
   const width = Math.min(Math.max(rect.width, 180), Math.max(48, viewport.width - 16));
-  return layoutPlainTranslation(cleanTranslationText.value, width, textMeasurer());
+  return layoutStream(cleanTranslationText.value, width, textMeasurer());
 });
 
 const plainResultBox = computed(() => {
@@ -451,7 +475,14 @@ watch([workflowGeneration, canViewOriginal, expandedTranslation], releaseOrigina
 const showsResultProgress = computed(
   () => phase.value === "processing" || (phase.value === "streaming" && !cleanTranslationText.value)
 );
-const usesImageInput = computed(() => !translationInputOverride.value && savedConfig.directImageInput && !capture.value?.selectedText);
+const resultMode = computed(() => capture.value?.selectedText ? "selection" :
+  translationInputOverride.value ?? (savedConfig.directImageInput ? "image" : "ocr"));
+const usesImageInput = computed(() => resultMode.value === "image");
+const transferHint = computed(() => {
+  if (capture.value?.mode === "screenshot" || capture.value?.selectedText) return "";
+  if (settingsLocale.value === "en") return usesImageInput.value ? "Sends selected image" : "Text only";
+  return usesImageInput.value ? "发送选区图片" : "只发送文字";
+});
 const canRetryWithOCR = computed(() => usesImageInput.value && lastImageRegion.value && (phase.value === "error" || phase.value === "partial"));
 const resultProgressLabel = computed(() => {
   if (settingsLocale.value === "en") return phase.value === "processing" ? usesImageInput.value ? "Preparing image..." : "OCR..." : "Translating...";
@@ -478,10 +509,8 @@ function sampleFrozenPalette(rect: Rect) {
   const key = [captureLoadSequence, canvas?.width, canvas?.height, viewport.width, viewport.height, rect.x, rect.y, rect.width, rect.height].join(":");
   const cached = sampledPaletteCache.get(key);
   if (cached) return cached;
-  const result = {
-    palette: translationPaletteForColor(sampleCanvasColor(canvas, rect)),
-    foregroundColor: sampleCanvasForegroundColor(canvas, rect)
-  };
+  const { background, foreground } = sampleCanvasColors(canvas, rect);
+  const result = { palette: translationPaletteForColor(background), foregroundColor: foreground };
   if (canvas) {
     if (sampledPaletteCache.size >= 256) sampledPaletteCache.clear();
     sampledPaletteCache.set(key, result);
@@ -507,7 +536,8 @@ const sourceRegions = computed(() => {
   return buildSourceRegions(textBlocks.value, rect, insets, Boolean(capture.value?.selectedText));
 });
 const overlayLayoutCache = new WeakMap<SourceRegion, OverlayBlock>();
-const overlayLayout = computed(() => layoutTranslations(sourceRegions.value, textBlocks.value, parsedTranslation.value, translationDirection.value, textMeasurer(), overlayLayoutCache));
+const overlayLayout = computed(() => !textBlocks.value.length ? {blocks: [], truncated: false} :
+  layoutTranslations(sourceRegions.value, textBlocks.value, parsedTranslation.value, translationDirection.value, textMeasurer(), overlayLayoutCache));
 const nativeBackdrops = computed(() => {
   const rect=resultRect.value;
   if(!rect || !capture.value?.selectedText) return [];
@@ -547,6 +577,8 @@ const visibleOverlayBlocks = computed(() => styledOverlayBlocks.value.map(block 
   }
 })));
 const hasTextBlockLayout = computed(() => textBlocks.value.length > 0);
+const startTiming = useResultTiming(() => workflowGeneration.value, () => phase.value, () =>
+  hasReadableResult.value && !showsOriginal.value && (!hasTextBlockLayout.value || visibleOverlayBlocks.value.length > 0));
 
 const hasTranslatedOverlay = computed(
   () => hasTextBlockLayout.value
@@ -562,6 +594,16 @@ const preservesSourcePreview = computed(
     phase.value === "processing" ||
     (phase.value === "streaming" && !translationText.value)
 );
+
+// The frozen frame is painted as one object-fill canvas. Use exactly the
+// same pixel rectangle for the badge, OCR/vision, editor, retries and copies.
+function canvasRegion(rect: Rect): Rect | null {
+  const canvas = canvasRef.value;
+  if (!canvas) return null;
+  return mapCssRectToImageRect(rect, canvas.getBoundingClientRect(), canvas);
+}
+
+const selectionPixels = computed(() => selection.value && canvasRegion(selection.value));
 
 const selectionStyle = computed(() => {
   const rect = selection.value;
@@ -583,7 +625,7 @@ const selectionBadgeStyle = computed(() => {
     return {};
   }
 
-  const point = selectionBadgePosition(rect, viewport);
+  const point = selectionBadgePosition(rect, viewport, transferHint.value ? {width: 260, height: 24} : undefined);
   return {
     left: `${point.x}px`,
     top: `${point.y}px`
@@ -648,6 +690,7 @@ onMounted(async () => {
       }
       flushTranslationText();
       phase.value = "done";
+      if (cleanTranslationText.value) previousResult.value = null;
       if (savedConfig.autoCopy && cleanTranslationText.value) void copyResult(false);
     }),
     onBackendEvent<WorkflowErrorPayload>("workflow-error", (payload) => {
@@ -661,7 +704,9 @@ onMounted(async () => {
         phase.value = "partial";
         return;
       }
-      errorMessage.value = payload.message;
+      errorMessage.value = payload.message.includes("Thai OCR unavailable") && settingsLocale.value !== "en"
+        ? "泰语识别包不可用。请使用随附的 RapidOCR，在设置 → 翻译设置中选择“泰语 + 英文”或“自动”并保存下载。"
+        : payload.message;
       phase.value = "error";
     }),
     onBackendEvent("settings-open", async () => {
@@ -681,7 +726,6 @@ onMounted(async () => {
   expandedTranslation.value = false;
       screenshotNotice.value = "";
       lastImageRegion.value = null;
-      currentCropDataUrl.value = "";
       workflowGeneration.value += 1;
       phase.value = "idle";
       const wasOpen = settingsOpen.value;
@@ -735,9 +779,15 @@ function updateViewport(): void {
   viewport.width = window.innerWidth;
   viewport.height = window.innerHeight;
   void nextTick(measureResultActions);
-  if (capture.value?.selectedText && resultRect.value) {
-    void nextTick(() => { const rect = nativeSelectionRect(); if (rect && resultRect.value) resultRect.value = rect; });
-  }
+  const canvas = canvasRef.value;
+  if (!canvas) return;
+  const region = lastImageRegion.value;
+  const rect = capture.value?.selectedText ? nativeSelectionRect()
+    : region && mapImageRectToCssRect(region, canvas, canvas.getBoundingClientRect());
+  if (!rect) return;
+  if (phase.value === "editing") selection.value = rect;
+  if (resultRect.value) resultRect.value = rect;
+  if (replyOpen.value) replyAnchor.value = rect;
 }
 
 function isCurrentGeneration(payload: { generation?: number }): boolean {
@@ -796,6 +846,10 @@ function onKeyDown(event: KeyboardEvent): void {
   }
   if (event.key === "Escape" && (isCaptureActive() || resultRect.value)) {
     event.preventDefault();
+    if (expandedTranslation.value) {
+      closeFullTranslation();
+      return;
+    }
     void cancelCapture();
   }
 }
@@ -805,6 +859,7 @@ async function startCapture(payload: CapturePayload): Promise<void> {
     void warmReply(rememberedReplyScene(), savedConfig.directImageInput ? "image" : "ocr").catch(() => {});
   }
   translationInputOverride.value = undefined;
+  ocrOverride.value = undefined;
   replyOpen.value = false;
   extensionOpen.value=false;sourceText.value="";
   invalidatePendingCaptureLoad();
@@ -829,7 +884,6 @@ async function startCapture(payload: CapturePayload): Promise<void> {
   manualDirection.value = false;
   translationDirection.value = savedConfig.autoDirection ? "to-zh" : savedConfig.targetLanguage;
   lastImageRegion.value = null;
-  currentCropDataUrl.value = "";
   workflowGeneration.value += 1;
   phase.value = "loading";
 
@@ -898,6 +952,7 @@ async function submitNativeSelection(sequence: number): Promise<void> {
   const native = capture.value?.selectedText;
   const rect = nativeSelectionRect();
   if (!native || !rect || sequence !== captureLoadSequence) return;
+  startTiming("selection", "selection");
   resultRect.value = rect;
   textBlocks.value = native.blocks;
   phase.value = "streaming";
@@ -930,16 +985,22 @@ function closeResultTools(): void {
   extensionTranslatedImage.value = "";
 }
 
-function pointerPosition(event: MouseEvent): Point {
+function pointerPosition(event: MouseEvent) {
   const target = captureLayerRef.value ?? (event.currentTarget as HTMLElement);
   const rect = target.getBoundingClientRect();
-  return clampPointToBounds(
-    {
-      x: event.clientX - rect.left,
-      y: event.clientY - rect.top
-    },
-    { width: rect.width, height: rect.height }
-  );
+  const bounds = { width: rect.width, height: rect.height };
+  const point = clampPointToBounds({ x: event.clientX - rect.left, y: event.clientY - rect.top }, bounds);
+  return { point, bounds };
+}
+
+function dragRect(event: MouseEvent): Rect {
+  const start = dragStart.value!;
+  const { point, bounds } = pointerPosition(event);
+  // A DPI change can resize the window between mouse-down and release.
+  return normalizeRect({
+    x: start.point.x * bounds.width / start.bounds.width,
+    y: start.point.y * bounds.height / start.bounds.height
+  }, point);
 }
 
 function onMouseDown(event: MouseEvent): void {
@@ -947,10 +1008,11 @@ function onMouseDown(event: MouseEvent): void {
     return;
   }
 
+  const start = pointerPosition(event);
+  if (start.bounds.width <= 0 || start.bounds.height <= 0) return;
   attachCaptureDragListeners();
-  const point = pointerPosition(event);
-  dragStart.value = point;
-  selection.value = normalizeRect(point, point);
+  dragStart.value = start;
+  selection.value = normalizeRect(start.point, start.point);
   phase.value = "drawing";
 }
 
@@ -959,7 +1021,7 @@ function onMouseMove(event: MouseEvent): void {
     return;
   }
 
-  selection.value = normalizeRect(dragStart.value, pointerPosition(event));
+  selection.value = dragRect(event);
 }
 
 async function onMouseUp(event: MouseEvent): Promise<void> {
@@ -968,22 +1030,27 @@ async function onMouseUp(event: MouseEvent): Promise<void> {
   }
 
   detachCaptureDragListeners();
-  const rect = normalizeRect(dragStart.value, pointerPosition(event));
+  const rect = dragRect(event);
   selection.value = rect;
   dragStart.value = null;
 
-  if (!isUsableSelection(rect)) {
+  const pixels = selectionPixels.value;
+  if (!isUsableSelection(rect) || !pixels || pixels.width <= 0 || pixels.height <= 0) {
     selection.value = null;
     phase.value = "ready";
     return;
   }
 
+  const captureId = capture.value?.captureId;
+  const imageRect: SelectionRegion = captureId === undefined ? pixels : { ...pixels, captureId };
+  lastImageRegion.value = imageRect;
   if (capture.value?.mode === "screenshot") {
     phase.value = "editing";
     return;
   }
 
-  await submitSelection(rect);
+  if (capture.value?.mode !== "reply") startTiming(resultMode.value, "release");
+  await submitSelection(rect, imageRect);
 }
 
 function attachCaptureDragListeners(): void {
@@ -996,24 +1063,9 @@ function detachCaptureDragListeners(): void {
   window.removeEventListener("mouseup", onMouseUp);
 }
 
-async function submitSelection(rect: Rect): Promise<void> {
-  const canvas = canvasRef.value;
-  const payload = capture.value;
+async function submitSelection(rect: Rect, imageRect: SelectionRegion): Promise<void> {
   const generation = workflowGeneration.value;
-  if (!canvas || !payload) {
-    return;
-  }
-
-  const bounds = canvas.getBoundingClientRect();
-  const imageRect = mapCssRectToImageRect(
-    rect,
-    { width: bounds.width, height: bounds.height },
-    { width: canvas.width, height: canvas.height },
-    payload.displays
-  );
-
-  if (payload.mode === "reply") {
-    if (imageRect.width <= 0 || imageRect.height <= 0) { phase.value = "ready"; return; }
+  if (capture.value?.mode === "reply") {
     selection.value = null;
     phase.value = "done";
     replySource.value = "";
@@ -1040,14 +1092,10 @@ async function submitSelection(rect: Rect): Promise<void> {
     // the same DPI mapping, so no PNG crosses the Wails bridge.
     await nextTick();
     if (generation !== workflowGeneration.value) return;
-    if (imageRect.width <= 0 || imageRect.height <= 0) {
-      throw new Error("Selection is empty");
-    }
-    lastImageRegion.value = imageRect;
     await translateRegion(imageRect, directionForRequest(), generation);
   } catch (error) {
     if (generation !== workflowGeneration.value) return;
-    errorMessage.value = error instanceof Error ? error.message : "Failed to process selection";
+    errorMessage.value = error instanceof Error ? error.message : String(error || "Failed to process selection");
     phase.value = "error";
   }
 }
@@ -1120,7 +1168,6 @@ async function cancelCapture(): Promise<void> {
   copied.value = false;
   copiedImage.value = false;
   expandedTranslation.value = false;
-  currentCropDataUrl.value = "";
   lastImageRegion.value = null;
   screenshotNotice.value = "";
   phase.value = "idle";
@@ -1167,8 +1214,12 @@ async function performResultCopy(copy: () => Promise<void>, closeOnSuccess: bool
   copyingGeneration.value = generation;
   try {
     await copy();
-  } catch {
-    if (generation === workflowGeneration.value) screenshotNotice.value = settingsText.value.copyFailed;
+  } catch (error) {
+    if (generation === workflowGeneration.value) {
+      screenshotNotice.value = error instanceof TranslationImageTooLarge
+        ? (settingsLocale.value === "en" ? error.message : "译文过长，无法生成单张图片。请复制文字。")
+        : settingsText.value.copyFailed;
+    }
     return;
   } finally {
     if (copyingGeneration.value === generation) copyingGeneration.value = null;
@@ -1207,82 +1258,99 @@ async function copyOcrText(): Promise<void> {
 }
 
 async function copyTranslatedImage(): Promise<void> {
+  return copyResultImage(false);
+}
+
+async function copyResultImage(fullText: boolean): Promise<void> {
   await performResultCopy(async () => {
-    const dataUrl = renderTranslatedSelectionImage();
+    const dataUrl = renderTranslatedSelectionImage(fullText);
     if (!dataUrl) throw new Error("No translated image is available");
     await copyImageDataUrl(dataUrl);
   }, true);
 }
 
-async function reverseTranslationDirection(): Promise<void> {
-  if (!hasResultSource.value || isResultBusy.value) {
-    return;
-  }
+type ResultAction = { target?: AppConfig["targetLanguage"]; input?: "image" | AppConfig["ocrLanguage"]; refresh?: boolean };
 
-  manualDirection.value = true;
-  translationDirection.value = alternateTarget.value;
-  textBlocks.value = [];
+function snapshotResult() {
+  return {
+    raw: translationText.value, blocks: textBlocks.value, source: sourceText.value,
+    direction: translationDirection.value, manual: manualDirection.value,
+    mode: translationInputOverride.value, language: ocrOverride.value
+  };
+}
+
+function restorePreviousResult(): void {
+  const saved = previousResult.value;
+  if (!saved || isResultBusy.value) return;
+  workflowGeneration.value++;
   resetTranslationText();
+  translationText.value = saved.raw;
+  textBlocks.value = saved.blocks;
+  sourceText.value = saved.source;
+  translationDirection.value = saved.direction;
+  manualDirection.value = saved.manual;
+  translationInputOverride.value = saved.mode;
+  ocrOverride.value = saved.language;
   errorMessage.value = "";
-  copied.value = false;
-  copiedImage.value = false;
-  expandedTranslation.value = false;
   screenshotNotice.value = "";
-  phase.value = "streaming";
-  const generation = ++workflowGeneration.value;
-
-  try {
-    await runProcessing(directionForRequest(), generation);
-  } catch (error) {
-    if (generation !== workflowGeneration.value) return;
-    errorMessage.value = error instanceof Error ? error.message : "Failed to reverse translation direction";
-    phase.value = "error";
-  }
+  copied.value = copiedImage.value = expandedTranslation.value = false;
+  phase.value = "done";
+  previousResult.value = null;
 }
 
-async function retryProcessing(): Promise<void> {
-  if (!hasResultSource.value || isResultBusy.value) {
-    return;
-  }
+function reverseTranslationDirection(): Promise<void> {
+  return rerunTranslation({target: alternateTarget.value});
+}
 
-  errorMessage.value = "";
+function retryProcessing(): Promise<void> {
+  return rerunTranslation({});
+}
+
+function retryWithOCR(): void {
+  if (canRetryWithOCR.value) void rerunTranslation({input: savedConfig.ocrLanguage});
+}
+
+async function rerunTranslation(action: ResultAction): Promise<void> {
+  if (!hasResultSource.value || isResultBusy.value || (action.input && !lastImageRegion.value)) return;
+  if (phase.value === "done" && cleanTranslationText.value) previousResult.value = snapshotResult();
+  if (action.target) {
+    manualDirection.value = true;
+    translationDirection.value = action.target;
+  }
+  if (action.input) {
+    translationInputOverride.value = action.input === "image" ? "image" : "ocr";
+    ocrOverride.value = action.input === "image" || action.input === savedConfig.ocrLanguage ? undefined : action.input;
+  }
+  const generation = ++workflowGeneration.value;
+  startTiming(resultMode.value, "retry");
   textBlocks.value = [];
+  sourceText.value = "";
   resetTranslationText();
-  copied.value = false;
-  copiedImage.value = false;
-  expandedTranslation.value = false;
-  phase.value = "processing";
-  const generation = ++workflowGeneration.value;
-
+  errorMessage.value = screenshotNotice.value = "";
+  copied.value = copiedImage.value = expandedTranslation.value = false;
+  phase.value = action.target ? "streaming" : "processing";
   try {
-    await runProcessing(directionForRequest(), generation);
+    await runProcessing(directionForRequest(), generation, action.refresh);
   } catch (error) {
     if (generation !== workflowGeneration.value) return;
-    errorMessage.value = error instanceof Error ? error.message : "Failed to retry";
+    errorMessage.value = error instanceof Error ? error.message : String(error || "Failed to retry");
     phase.value = "error";
   }
 }
 
-async function retryWithOCR(): Promise<void> {
-  if (!canRetryWithOCR.value || isResultBusy.value) return;
-  translationInputOverride.value = "ocr";
-  await retryProcessing();
-}
-
-async function runProcessing(direction: TranslationDirection, generation: number): Promise<void> {
+async function runProcessing(direction: TranslationDirection, generation: number, refresh = false): Promise<void> {
   if (capture.value?.selectedText) {
     phase.value = "streaming";
     textBlocks.value = capture.value.selectedText.blocks;
-    await translateSelection(capture.value.selectedText.id, direction, generation);
+    const id = capture.value.selectedText.id;
+    if (refresh) await translateSelection(id, direction, generation, true);
+    else await translateSelection(id, direction, generation);
     return;
   }
   if (lastImageRegion.value) {
-    if (translationInputOverride.value) await translateRegion(lastImageRegion.value, direction, generation, translationInputOverride.value);
-    else await translateRegion(lastImageRegion.value, direction, generation);
-    return;
-  }
-  if (currentCropDataUrl.value) {
-    await processImage(currentCropDataUrl.value, direction, generation);
+    const region = { ...lastImageRegion.value, ...(refresh && { refresh }), ...(ocrOverride.value && { ocrLanguage: ocrOverride.value }) };
+    if (translationInputOverride.value) await translateRegion(region, direction, generation, translationInputOverride.value);
+    else await translateRegion(region, direction, generation);
     return;
   }
   throw new Error("No selection source is available");
@@ -1295,43 +1363,25 @@ function directionForRequest(): TranslationDirection {
   return translationDirection.value;
 }
 
-function renderTranslatedSelectionImage(): string | null {
+function renderTranslatedSelectionImage(fullText = false): string | null {
   const sourceCanvas = canvasRef.value;
   const rect = resultRect.value;
   if (!sourceCanvas || !rect) {
     return null;
   }
 
-  const bounds = sourceCanvas.getBoundingClientRect();
-  const imageRect = mapCssRectToImageRect(
-    rect,
-    { width: bounds.width, height: bounds.height },
-    { width: sourceCanvas.width, height: sourceCanvas.height },
-    capture.value?.displays
-  );
-  if (imageRect.width <= 0 || imageRect.height <= 0) {
+  const imageRect = lastImageRegion.value ?? canvasRegion(rect);
+  if (!imageRect || imageRect.width <= 0 || imageRect.height <= 0) {
     return null;
   }
 
-  const target = document.createElement("canvas");
-  if (plainTranslationCard.value) {
-    const card = plainTranslationCard.value;
-    const scaleX = imageRect.width / rect.width, scaleY = imageRect.height / rect.height;
-    target.width = Math.ceil(card.width * scaleX);
-    target.height = Math.ceil(card.height * scaleY);
-    if (target.width * target.height > 16_000_000) throw new Error("Translation image is too large; copy the text instead.");
-    const context = target.getContext("2d");
-    if (!context) return null;
-    context.fillStyle = "#ffffff";
-    context.fillRect(0, 0, target.width, target.height);
-    context.scale(scaleX, scaleY);
-    context.font = "400 " + card.fontSize + "px " + OVERLAY_FONT_FAMILY;
-    context.fillStyle = "#0f172a";
-    context.textAlign = "left";
-    context.textBaseline = "middle";
-    card.lines.forEach((line, index) => context.fillText(line, card.padding, card.padding + card.lineHeight * (index + 0.5)));
-    return encodeTemporaryPNG(target);
+  const card = fullText
+    ? layoutPlainTranslation(cleanTranslationText.value, Math.max(420, Math.min(880, rect.width)), textMeasurer())
+    : plainTranslationCard.value;
+  if (card) {
+    return renderPlainTranslationImage(card, Math.min(imageRect.width / rect.width, imageRect.height / rect.height));
   }
+  const target = document.createElement("canvas");
   target.width = imageRect.width;
   target.height = imageRect.height;
   const context = target.getContext("2d");
@@ -1351,8 +1401,8 @@ function renderTranslatedSelectionImage(): string | null {
 function openResultTools(): void {
  const canvas=canvasRef.value, rect=resultRect.value;if(!canvas || !rect)return;
  try {
- const bounds=canvas.getBoundingClientRect();
- const imageRect=mapCssRectToImageRect(rect,{width:bounds.width,height:bounds.height},{width:canvas.width,height:canvas.height},capture.value?.displays);
+ const imageRect = lastImageRegion.value ?? canvasRegion(rect);
+ if (!imageRect || !imageRect.width || !imageRect.height) return;
  const cropped=document.createElement("canvas");cropped.width=imageRect.width;cropped.height=imageRect.height;
  const ctx=cropped.getContext("2d");if(!ctx)return;
  ctx.drawImage(canvas,imageRect.x,imageRect.y,imageRect.width,imageRect.height,0,0,cropped.width,cropped.height);
@@ -1454,11 +1504,10 @@ async function copyHistoryEntry(entry: HistoryEntry): Promise<void> {
 }
 
 async function loadEnvironmentStatus(): Promise<void> {
-  try {
-    envStatus.value = await getEnvironmentStatus();
-  } catch {
-    envStatus.value = null;
-  }
+  const session = settingsSession;
+  envStatus.value = null;
+  const status = await getEnvironmentStatus().catch(() => null);
+  if (session === settingsSession && settingsOpen.value) envStatus.value = status;
 }
 
 async function loadHistory(): Promise<void> {
@@ -1493,12 +1542,12 @@ async function runConnectionTest(): Promise<void> {
     if (sequence !== connectionTestSequence) return;
     testStatus.value = "ok";
     testMessage.value = config.directImageInput
-      ? (settingsLocale.value === "en" ? "Connected · image recognition verified" : "连接成功 · 已验证图片识别")
-      : settingsText.value.connectionSuccessful;
+      ? (settingsLocale.value === "en" ? "Streaming and image recognition verified" : "连接成功 · 已验证流式输出和图片识别")
+      : (settingsLocale.value === "en" ? "Connected · streaming verified" : "连接成功 · 已验证流式输出");
   } catch (error) {
     if (sequence !== connectionTestSequence) return;
     testStatus.value = "error";
-    testMessage.value = error instanceof Error ? error.message : settingsText.value.connectionFailed;
+    testMessage.value = error instanceof Error ? error.message : String(error || settingsText.value.connectionFailed);
   }
 }
 
@@ -1660,6 +1709,7 @@ function replyFromResult(): void {
       >
         <Camera class="h-4 w-4 shrink-0 text-emerald-300" aria-hidden="true" />
         <span class="text-xs font-medium leading-5">{{ captureHint }}</span>
+        <span v-if="transferHint" class="shrink-0 text-xs text-emerald-300">{{ transferHint }}</span>
         <span class="h-4 w-px shrink-0 bg-white/20" aria-hidden="true" />
         <span class="flex shrink-0 items-center gap-1.5 text-[11px] text-slate-300"><kbd class="rounded border border-white/25 px-1.5 py-0.5 font-sans text-[10px]">Esc</kbd>{{ settingsLocale === 'en' ? 'Cancel' : '取消' }}</span>
       </div>
@@ -1673,15 +1723,16 @@ function replyFromResult(): void {
         v-if="selection && phase === 'drawing' && selection.width > 0 && selection.height > 0"
         class="pointer-events-none absolute z-20 rounded-md bg-slate-950/80 px-2 py-1 font-mono text-xs font-medium tabular-nums text-white shadow-lg backdrop-blur-sm"
         :style="selectionBadgeStyle"
-        data-testid="selection-size"
       >
-        {{ Math.round(selection.width) }} × {{ Math.round(selection.height) }}
+        <span data-testid="selection-size">{{ selectionPixels?.width }} × {{ selectionPixels?.height }}</span>
+        <span v-if="transferHint" data-testid="transfer-hint" class="ml-2 font-sans text-emerald-300">{{ transferHint }}</span>
       </div>
     </section>
 
     <ScreenshotEditor
-      v-if="phase === 'editing' && capture && selection && canvasRef"
+      v-if="phase === 'editing' && capture && selection && canvasRef && lastImageRegion"
       :source-canvas="canvasRef"
+      :image-rect="lastImageRegion"
       :capture="capture"
       :busy="copyingGeneration === workflowGeneration || savingScreenshotGeneration === workflowGeneration"
       :rect="selection"
@@ -1693,7 +1744,7 @@ function replyFromResult(): void {
     />
 
     <ExtensionWorkbench v-if="extensionOpen" :features="featureFlags" :locale="settingsLocale" :image="extensionImage" :translated-image="extensionTranslatedImage" :source="sourceText" :translation="cleanTranslationText" :origin="extensionOrigin" @close="closeResultTools" @pinned="restore" />
-    <ReplyPanel v-if="replyOpen" :key="replySequence" :source="replySource" :region="replyRegion" :anchor="replyAnchor" :viewport="viewport" :locale="settingsLocale" :direct-image-input="savedConfig.directImageInput" @close="closeReply" @copied="restore" />
+    <ReplyPanel v-if="replyOpen" :key="replySequence" :source="replySource" :region="replyRegion" :anchor="replyAnchor" :viewport="viewport" :locale="settingsLocale" :direct-image-input="savedConfig.directImageInput && usesImageInput" @close="closeReply" @copied="restore" />
     <div v-if="replyOpen && capture?.mode === 'reply'" class="pointer-events-none absolute z-20 rounded-sm ring-2 ring-emerald-400/80" :style="{left:replyAnchor.x+'px',top:replyAnchor.y+'px',width:replyAnchor.width+'px',height:replyAnchor.height+'px'}" />
 
     <div
@@ -1740,7 +1791,7 @@ function replyFromResult(): void {
         <button type="button" class="shrink-0 font-semibold underline" aria-label="Retry translation" @click="retryProcessing">{{ settingsText.retry }}</button>
         <button v-if="canRetryWithOCR" type="button" data-testid="retry-with-ocr" class="shrink-0 font-semibold underline" @click="retryWithOCR">{{ settingsLocale === 'en' ? 'Retry with OCR' : '改用 OCR 重试' }}</button>
       </div>
-      <div v-if="screenshotNotice" role="status" class="absolute bottom-0 left-0 z-40 rounded bg-slate-900 px-3 py-2 text-xs text-white">{{ screenshotNotice }}</div>
+      <div v-if="screenshotNotice && !expandedTranslation" role="status" class="absolute bottom-0 left-0 z-40 rounded bg-slate-900 px-3 py-2 text-xs text-white">{{ screenshotNotice }}</div>
       <template v-if="hasTextBlockLayout && phase !== 'error'">
         <div v-for="mask in visibleNativeBackdrops" :key="'backdrop-'+mask.index" class="pointer-events-none absolute" :style="{left:mask.rect.x+'px',top:mask.rect.y+'px',width:mask.rect.width+'px',height:mask.rect.height+'px',background:mask.background}" />
         <div v-for="block in visibleOverlayBlocks" :key="block.key" class="absolute"
@@ -1758,6 +1809,10 @@ function replyFromResult(): void {
         >
           <div class="min-h-0 flex-1 [overflow-wrap:anywhere]">{{ errorMessage }}</div>
           <div class="flex flex-wrap gap-2">
+            <button type="button" class="inline-flex h-8 items-center gap-1 rounded-md border px-2 text-xs text-slate-700 dark:text-slate-200"
+              data-testid="fix-settings" @click="requestSettings">
+              <Settings class="h-3.5 w-3.5" />{{ settingsLocale === 'en' ? 'Open settings' : '打开设置' }}
+            </button>
             <button v-if="canRetryWithOCR" type="button" data-testid="retry-with-ocr" class="inline-flex h-8 shrink-0 items-center rounded-md bg-emerald-600 px-3 text-xs font-medium text-white hover:bg-emerald-700" @click="retryWithOCR">{{ settingsLocale === 'en' ? 'Retry with OCR' : '改用 OCR 重试' }}</button>
             <button
               class="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-zinc-900 dark:text-slate-200 dark:hover:bg-zinc-800"
@@ -1793,22 +1848,23 @@ function replyFromResult(): void {
       </template>
 
       <div v-if="capture?.selectedText && preservesSourcePreview" class="pointer-events-none absolute inset-0 z-20 rounded-sm ring-1 ring-emerald-400/70" />
-      <aside v-if="expandedTranslation" class="fixed right-4 top-4 z-50 flex max-h-[calc(100vh-32px)] w-[min(420px,calc(100vw-32px))] flex-col rounded-xl border border-slate-200 bg-white p-4 text-slate-900 shadow-xl dark:border-zinc-700 dark:bg-zinc-900 dark:text-white">
-        <div class="mb-3 flex items-center justify-between gap-4">
-          <strong class="text-sm">{{ settingsLocale === "en" ? "Full translation" : "完整译文" }}</strong>
-          <button type="button" aria-label="Close full translation" @click="expandedTranslation = false"><X class="h-4 w-4" /></button>
-        </div>
-        <div class="overflow-auto whitespace-pre-wrap break-words text-sm leading-6">{{ cleanTranslationText }}</div>
-      </aside>
+      <FullTranslation v-if="expandedTranslation" :text="cleanTranslationText" :english="settingsLocale === 'en'"
+        :busy="isResultBusy || copyingGeneration === workflowGeneration" :notice="screenshotNotice"
+        @close="closeFullTranslation" @image="copyResultImage(true)" @copy="copyResult()" />
       </div>
       <div
-        ref="resultActionsRef"
+        ref="resultActionsRef" :inert="expandedTranslation"
         role="group"
         :aria-label="settingsLocale === 'en' ? 'Translation actions' : '译文操作'"
         class="result-toolbar absolute flex min-h-10 w-max flex-wrap items-center gap-1 rounded-xl border border-slate-200/90 bg-white p-1.5 shadow-[0_8px_28px_rgba(15,23,42,0.18)] dark:border-zinc-700 dark:bg-zinc-950"
         :style="resultActionsStyle"
         data-testid="result-actions"
       >
+        <button v-if="previousResult && !isResultBusy" type="button" data-testid="restore-result"
+          class="h-8 rounded-md px-2 text-xs font-medium text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950" @click="restorePreviousResult">
+          {{ settingsLocale === 'en' ? 'Previous result' : '恢复上次译文' }}
+        </button>
+        <span v-if="translationInputOverride && !isResultBusy" class="px-1 text-[11px] text-slate-500 dark:text-slate-400">{{ transferHint }}</span>
         <span v-if="canViewOriginal" data-testid="original-preview-hint"
           class="select-none whitespace-nowrap px-2 text-[11px]" :class="showsOriginal ? 'text-emerald-600 dark:text-emerald-300' : 'text-slate-500 dark:text-slate-400'"
           :title="settingsLocale === 'en' ? 'Hold Space to view the original. Release to return.' : '按住空格查看原文，松开恢复译文'">
@@ -1816,8 +1872,8 @@ function replyFromResult(): void {
         </span>
         <button v-if="hasResultTools" type="button" class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950" :title="settingsLocale==='en'?'Extension tools':'扩展工具'" :aria-label="settingsLocale==='en'?'Extension tools':'扩展工具'" data-testid="result-extensions" :disabled="isResultBusy" @click="openResultTools"><Sparkles class="h-4 w-4"/></button>
         <button type="button" class="inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950" data-testid="reply-from-result" :disabled="isResultBusy || (!sourceText.trim() && !lastImageRegion)" @click="replyFromResult"><MessageSquare class="h-3.5 w-3.5" />{{ settingsLocale === 'en' ? 'Reply' : '帮我回复' }}</button>
-        <button v-if="overlayLayout.truncated || (savedConfig.directImageInput && !capture?.selectedText && cleanTranslationText)" type="button" class="whitespace-nowrap px-1 text-xs font-medium text-emerald-700 dark:text-emerald-300"
-          aria-label="Show full translation" @click="expandedTranslation = !expandedTranslation">{{ settingsLocale === "en" ? "Full text" : "完整译文" }}</button>
+        <button v-if="overlayLayout.truncated || (usesImageInput && cleanTranslationText)" type="button" class="whitespace-nowrap px-1 text-xs font-medium text-emerald-700 dark:text-emerald-300"
+          ref="fullTranslationButton" aria-label="Show full translation" @click="expandedTranslation = true">{{ settingsLocale === "en" ? "Full text" : "完整译文" }}</button>
         <button
           class="inline-flex h-8 w-8 items-center justify-center rounded-md bg-slate-900 text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white"
           type="button"
@@ -1851,6 +1907,10 @@ function replyFromResult(): void {
         >
           <Languages class="h-4 w-4" aria-hidden="true" />
         </button>
+        <RetranslateMenu v-if="hasResultSource && !isResultBusy && !replyOpen && !extensionOpen" :key="workflowGeneration"
+          :mode="resultMode" :language="ocrOverride ?? savedConfig.ocrLanguage" :target="translationDirection"
+          :locale="settingsLocale" :viewport="viewport"
+          @target="rerunTranslation({target: $event})" @input="rerunTranslation({input: $event})" @refresh="rerunTranslation({refresh: true})" />
         <button
           class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-800 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-zinc-900 dark:text-slate-100 dark:hover:bg-zinc-800"
           type="button"
@@ -1970,34 +2030,13 @@ function replyFromResult(): void {
                 </div>
               </div>
 
-        <div v-if="envStatus" class="mb-4 grid gap-2 sm:grid-cols-2">
-          <div
-            class="settings-status"
-            :class="envStatus.ocrReady
-              ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-              : 'border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300'"
-          >
-            <Check v-if="envStatus.ocrReady" class="h-3.5 w-3.5" aria-hidden="true" />
-            <X v-else class="h-3.5 w-3.5" aria-hidden="true" />
-            <span class="truncate">
-              {{ settingsText.ocr }}: {{ envStatus.ocrReady ? settingsText.ready : settingsText.notFound }}
-              <span v-if="!envStatus.ocrReady" class="opacity-80">- {{ envStatus.ocrDetail }}</span>
-            </span>
-          </div>
-          <div
-            v-if="config.provider !== 'codex'"
-            class="settings-status"
-            :class="envStatus.apiKeyConfigured
-              ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-              : 'border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300'"
-          >
-            <Check v-if="envStatus.apiKeyConfigured" class="h-3.5 w-3.5" aria-hidden="true" />
-            <X v-else class="h-3.5 w-3.5" aria-hidden="true" />
-            <span>
-              {{ settingsText.apiKey }}: {{ envStatus.apiKeyConfigured ? settingsText.configured : settingsText.missingAPIKey }}
-            </span>
-          </div>
-        </div>
+        <EnvironmentChecks v-if="envStatus" :status="envStatus" :locale="settingsLocale"
+          :api="config.provider !== 'codex'" @navigate="selectSettingsSection" />
+        <p v-if="isDesktop && !savedConfig.apiKey && savedConfig.provider !== 'codex'" class="mb-3 text-xs leading-5 text-slate-600 dark:text-zinc-300">
+          {{ settingsLocale === 'en' ? 'Enter an API key or sign in with Codex. Test, save, then press' : '填写 API Key 或登录 Codex。测试并保存后，按' }}
+          <kbd class="rounded bg-slate-100 px-1.5 py-0.5 dark:bg-zinc-800">{{ config.shortcutKey }}</kbd>
+          {{ settingsLocale === 'en' ? 'to translate a selection.' : '选词或框选翻译。' }}
+        </p>
 
         <ModelSettings :config="config" :locale="settingsLocale" :active="settingsOpen && settingsSection === 'ai'" />
 
@@ -2015,10 +2054,13 @@ function replyFromResult(): void {
           </button>
           <span
             v-if="testStatus !== 'idle'"
-            class="min-w-0 flex-1 truncate text-xs font-medium"
+            class="min-w-0 flex-1 break-words text-xs font-medium"
             :class="testStatus === 'ok' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'"
           >
             {{ testMessage }}
+          </span>
+          <span v-else class="text-[11px] text-slate-500 dark:text-zinc-400">
+            {{ settingsLocale === 'en' ? 'Sends a built-in streaming sample. Provider charges may apply.' : '发送内置样例验证流式输出，可能产生少量费用。' }}
           </span>
         </div>
             </section>
@@ -2132,12 +2174,31 @@ function replyFromResult(): void {
           </span>
           <input
             v-model="config.persistentOCR"
+            data-testid="persistent-ocr-toggle"
             class="peer sr-only"
             type="checkbox"
           />
           <span class="settings-switch" aria-hidden="true" />
         </label>
         </div>
+        <label v-if="config.persistentOCR" class="settings-field mt-4">
+          <span class="settings-label">{{ settingsText.ocrIdle }}</span>
+          <select v-model.number="config.ocrIdleMinutes" data-testid="ocr-idle-minutes" class="settings-input">
+            <option v-for="minutes in [1, 5, 15]" :key="minutes" :value="minutes">
+              {{ settingsLocale === 'en' ? (minutes === 1 ? '1 minute' : minutes + ' minutes') : minutes + ' 分钟' }}
+            </option>
+            <option :value="0">{{ settingsText.ocrAlwaysReady }}</option>
+          </select>
+          <span class="settings-help">{{ settingsText.ocrIdleHelp }}</span>
+        </label>
+        <label class="settings-toggle mt-4">
+          <span class="min-w-0 pr-3">
+            <span class="settings-toggle-title">{{ settingsText.lowMemoryMode }}</span>
+            <span class="settings-toggle-description">{{ settingsText.lowMemoryHelp }}</span>
+          </span>
+          <input v-model="config.lowMemoryMode" data-testid="low-memory-mode" class="peer sr-only" type="checkbox" />
+          <span class="settings-switch" aria-hidden="true" />
+        </label>
             </section>
 
             <section v-show="settingsSection === 'translation'" id="settings-panel-translation" role="tabpanel" aria-labelledby="settings-tab-translation" tabindex="0" data-testid="settings-section" class="settings-card">
@@ -2167,8 +2228,10 @@ function replyFromResult(): void {
             <select v-model="config.ocrLanguage" class="settings-input" data-testid="ocr-language">
               <option value="default">{{ settingsText.ocrDefault }}</option>
               <option value="th">{{ settingsText.ocrThai }}</option>
+              <option value="auto">{{ settingsText.ocrAuto }}</option>
             </select>
-            <span class="settings-help">{{ config.ocrLanguage === "th" && isDesktop ? settingsText.ocrDownload : settingsText.ocrLanguageHelp }}</span>
+            <span v-if="config.ocrLanguage === 'auto' && isDesktop" class="settings-help">{{ settingsText.ocrAutoHelp }}</span>
+            <span v-else class="settings-help">{{ config.ocrLanguage === "th" && isDesktop ? settingsText.ocrDownload : settingsText.ocrLanguageHelp }}</span>
           </label>
         </div>
 

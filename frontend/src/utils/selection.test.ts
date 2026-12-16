@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	clampPointToBounds,
 	fitTranslationFontSize,
@@ -10,7 +10,7 @@ import {
   normalizeRect,
   ocrScaleForRect,
   sampleCanvasColor,
-	sampleCanvasForegroundColor,
+	sampleCanvasColors,
 	selectionBadgePosition,
   shouldUseFlowTranslationLayout,
   translationPaletteForColor,
@@ -92,6 +92,24 @@ describe("mapCssRectToImageRect", () => {
         { width: 2000, height: 1200 }
       )
     ).toEqual({ x: 1800, y: 1000, width: 200, height: 200 });
+  });
+
+  it.each([
+    [2256, 1504, 1.75], [1920, 1080, 2.25], [2560, 1440, 1.5],
+    [1366, 768, 1.25], [1080, 1920, 1.75], [3840, 2160, 2]
+  ])("maps all edges of a %dx%d canvas at %sx using its actual pixels", (width, height, scale) => {
+    const css = { width: Math.round(width / scale), height: Math.round(height / scale) };
+    const image = { width, height };
+    const displays = [{ x: 0, y: 0, ...css, scale }];
+    const full = mapCssRectToImageRect({ x: 0, y: 0, ...css }, css, image, displays);
+    expect(full).toEqual({ x: 0, y: 0, ...image });
+    for (const split of [1, 67, 301, css.width - 17]) {
+      const left = mapCssRectToImageRect({ x: 0, y: 0, width: split, height: css.height }, css, image, displays);
+      const right = mapCssRectToImageRect({ x: split, y: 0, width: css.width - split, height: css.height }, css, image, displays);
+      expect(left.width).toBe(Math.round(split * width / css.width));
+      expect(right.x).toBe(left.width);
+      expect(left.width + right.width).toBe(width);
+    }
   });
 
   it("uses per-display DPI scales when display metadata is present", () => {
@@ -306,6 +324,50 @@ describe("translationPaletteForColor", () => {
   });
 });
 
+describe("sampleCanvasColors", () => {
+  it("reads one rectangle and keeps the previous sorted medians and foreground", () => {
+    // Include odd/even populations, ties, and alpha values on both sides of 5%.
+    for (const size of [1, 2, 5, 7, 19, 64, 513, 4096]) {
+      const pixels = Array.from({ length: size }, (_, i) => {
+        const red = (i * 31 + 235) % 256, green = (i * 137 + 33) % 256, blue = (i * 7) % 256;
+        const alpha = [255, 13, 12, 0, 128][i % 5];
+        return { red, green, blue, alpha,
+          luminance: 0.2126 * (red / 255) + 0.7152 * (green / 255) + 0.0722 * (blue / 255) };
+      });
+      const visible = pixels.filter(p => p.alpha / 255 > 0.05);
+      function median(key: "red" | "blue" | "green" | "luminance") {
+        const values = visible.map(p => p[key]).sort((a, b) => a - b);
+        return (values[Math.floor((values.length - 1) / 2)] + values[Math.floor(values.length / 2)]) / 2;
+      }
+      const bg = { red: median("red"), green: median("green"), blue: median("blue"), luminance: median("luminance") };
+      const distance = (p: typeof bg) => Math.sqrt((p.red - bg.red) ** 2 + (p.green - bg.green) ** 2 + (p.blue - bg.blue) ** 2);
+      const fg = visible.filter(p => distance(p) >= 55 || Math.abs(p.luminance - bg.luminance) >= 0.18)
+        .sort((a, b) => distance(b) - distance(a))[0];
+      const data = new Uint8ClampedArray(pixels.flatMap(p => [p.red, p.green, p.blue, p.alpha]));
+      const read = vi.fn(() => ({ data }));
+      const bounds = { x: 0, y: 0, width: size, height: 1 };
+      const canvas = { ...bounds, getBoundingClientRect: () => ({ ...bounds, left: 0, top: 0 }),
+        getContext: () => ({ getImageData: read }) } as unknown as HTMLCanvasElement;
+      const result = sampleCanvasColors(canvas, bounds);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(result.background).toEqual(bg);
+      expect(result.foreground).toEqual(fg ? { red: fg.red, green: fg.green, blue: fg.blue, luminance: fg.luminance } : null);
+    }
+  });
+
+  it("returns two empty samples for transparent or unreadable pixels", () => {
+    const bounds = { x: 0, y: 0, width: 1, height: 1 };
+    const read = vi.fn(() => ({ data: new Uint8ClampedArray([240, 80, 10, 12]) }));
+    const canvas = { ...bounds, getBoundingClientRect: () => ({ ...bounds, left: 0, top: 0 }),
+      getContext: () => ({ getImageData: read }) } as unknown as HTMLCanvasElement;
+    const empty = { background: null, foreground: null };
+    expect(sampleCanvasColors(canvas, bounds)).toEqual(empty);
+    read.mockImplementation(() => { throw new Error("cannot read pixels"); });
+    expect(sampleCanvasColors(canvas, bounds)).toEqual(empty);
+    expect(sampleCanvasColors(null, bounds)).toEqual(empty);
+  });
+});
+
 describe("sampleCanvasColor", () => {
   it("uses the dominant background color instead of averaging bright text pixels into gray", () => {
     const canvas = {
@@ -352,7 +414,7 @@ describe("sampleCanvasColor", () => {
       })
     } as unknown as HTMLCanvasElement;
 
-    const foreground = sampleCanvasForegroundColor(canvas, { x: 0, y: 0, width: 8, height: 1 });
+    const { foreground } = sampleCanvasColors(canvas, { x: 0, y: 0, width: 8, height: 1 });
 
     expect(foreground?.red).toBeGreaterThan(240);
     expect(foreground?.green).toBeGreaterThan(75);

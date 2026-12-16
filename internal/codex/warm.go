@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"snaptrans/internal/logfile"
 )
 
 // Reuse only the process and its HTTP connections. Every request still gets a
@@ -222,7 +224,7 @@ func refillSession(next sessionRefill) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if err := warm(ctx, next.path, &next.key, &next.epoch); err != nil && !errors.Is(err, context.Canceled) {
-			slog.Warn("Codex next session preparation failed", "error", err)
+			slog.Warn("Codex next session preparation failed", "error_class", logfile.ErrorClass(err))
 		}
 	}()
 }
@@ -332,7 +334,7 @@ func streamFast(ctx context.Context, path, model, instructions, input, effort st
 		// transport failures before any text are safe to resend; auth/config
 		// errors, partial output, cancellation and the overall deadline win.
 		if attempt == 0 && output == "" && ctx.Err() == nil && (errors.Is(err, errFirstOutputTimeout) || errors.Is(err, errConnectionClosed)) {
-			slog.Warn("Reconnecting Codex model connection", "idle_timeout_ms", firstOutputTimeout.Milliseconds(), "reason", err)
+			slog.Warn("Reconnecting Codex model connection", "idle_timeout_ms", firstOutputTimeout.Milliseconds(), "error_class", logfile.ErrorClass(err))
 			continue
 		}
 		if ctx.Err() != nil && !errors.Is(err, ctx.Err()) {

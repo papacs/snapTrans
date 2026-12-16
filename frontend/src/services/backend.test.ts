@@ -3,14 +3,32 @@ import { showCaptureWindow, warmReply, beginScrollingScreenshot, cancelScrolling
 
 afterEach(() => { delete window.go; delete window.runtime; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe("native boundary", () => {
+ it("only switches rendering when low memory mode is explicitly enabled", async () => {
+  const load = vi.fn().mockResolvedValueOnce({}).mockResolvedValueOnce({lowMemoryMode:"false"}).mockResolvedValueOnce({lowMemoryMode:true});
+  window.go = {desktop:{App:{LoadConfig:load}}} as unknown as Window["go"];
+  expect((await loadConfig()).lowMemoryMode).toBe(false);
+  expect((await loadConfig()).lowMemoryMode).toBe(false);
+  expect((await loadConfig()).lowMemoryMode).toBe(true);
+ });
+ it("defaults older configs to five minutes and preserves an explicit never-release choice", async () => {
+  const load = vi.fn().mockResolvedValueOnce({ persistentOCR: false })
+    .mockResolvedValueOnce({ ocrIdleMinutes: 0 })
+    .mockResolvedValueOnce({ ocrIdleMinutes: -1 });
+  window.go = {desktop:{App:{LoadConfig:load}}} as unknown as Window["go"];
+  await expect(loadConfig()).resolves.toMatchObject({persistentOCR:false, ocrIdleMinutes:5});
+  await expect(loadConfig()).resolves.toMatchObject({persistentOCR:true, ocrIdleMinutes:0});
+  await expect(loadConfig()).resolves.toMatchObject({ocrIdleMinutes:5});
+ });
  it("normalizes legacy and unknown language settings while preserving Thai preferences", async () => {
   const load = vi.fn().mockResolvedValueOnce({autoDirection:false})
     .mockResolvedValueOnce({targetLanguage:"invalid", ocrLanguage:"invalid"})
-    .mockResolvedValueOnce({autoDirection:false, targetLanguage:"to-th", ocrLanguage:"th"});
+    .mockResolvedValueOnce({autoDirection:false, targetLanguage:"to-th", ocrLanguage:"th"})
+    .mockResolvedValueOnce({autoDirection:true, ocrLanguage:"auto"});
   window.go = {desktop:{App:{LoadConfig:load}}} as unknown as Window["go"];
   await expect(loadConfig()).resolves.toMatchObject({autoDirection:false, targetLanguage:"to-zh", ocrLanguage:"default"});
   await expect(loadConfig()).resolves.toMatchObject({autoDirection:true, targetLanguage:"to-zh", ocrLanguage:"default"});
   await expect(loadConfig()).resolves.toMatchObject({autoDirection:false, targetLanguage:"to-th", ocrLanguage:"th"});
+  await expect(loadConfig()).resolves.toMatchObject({autoDirection:true, ocrLanguage:"auto"});
  });
  it("checks capture identity before showing the prepared screenshot", async () => {
   const show = vi.fn(async () => {});
@@ -77,7 +95,7 @@ describe("native boundary", () => {
  it("sends an OCR retry as a request override without changing saved settings", async () => {
   const translate = vi.fn(async () => {});
   window.go = {desktop:{App:{TranslateRegion:translate}}} as unknown as Window["go"];
-  const region = {x:80,y:60,width:320,height:100};
+  const region = {captureId:27,x:80,y:60,width:320,height:100};
   await translateRegion(region,"to-zh",7,"ocr");
   expect(translate).toHaveBeenCalledWith({...region,inputMode:"ocr"},"to-zh",7);
   expect(region).not.toHaveProperty("inputMode");

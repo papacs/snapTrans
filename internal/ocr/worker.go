@@ -3,8 +3,6 @@ package ocr
 import (
 	"bufio"
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,12 +15,18 @@ import (
 	"time"
 )
 
+// errWorkerInterrupted marks a broken request/response pipe. A caller can
+// retry this read-only operation once within its original deadline.
+var errWorkerInterrupted = errors.New("OCR worker pipe interrupted")
+
 // Worker keeps a single RapidOCR-json process alive and feeds it base64
 // images through stdin. RapidOCR-json v0.2.0 runs in an infinite loop when
 // started without an image path: it prints "OCR init completed." and then
 // reads one JSON command per line, answering each with one JSON result.
 // Keeping the process alive avoids the per-selection cold start.
 type Worker struct {
+	// Only automatic mode owns two independent local engines.
+	pair       [2]*Worker
 	executable string
 	language   string
 	timeout    time.Duration
@@ -34,6 +38,9 @@ type Worker struct {
 	processGuard io.Closer
 	ready        bool
 	closed       bool
+	users        int
+	idleTimeout  time.Duration
+	idleTimer    *time.Timer
 
 	// RapidOCR exposes a line-oriented request/response protocol over one
 	// stdin/stdout pair. These context-aware gates prevent two callers from
@@ -48,6 +55,9 @@ func NewRapidOCRWorker(path string, timeout time.Duration) *Worker {
 }
 
 func NewWorkerForLanguage(path string, timeout time.Duration, language string) *Worker {
+	if language == "auto" {
+		return &Worker{pair: [2]*Worker{NewRapidOCRWorker(path, timeout), NewWorkerForLanguage(path, timeout, "th")}}
+	}
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
@@ -107,6 +117,12 @@ func (w *Worker) releaseRun() {
 // SetExecutable updates the configured OCR executable path. The change
 // takes effect on the next (re)start.
 func (w *Worker) SetExecutable(path string) {
+	if w.pair[0] != nil {
+		for _, engine := range w.pair {
+			engine.SetExecutable(path)
+		}
+		return
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.executable = path
@@ -116,6 +132,11 @@ func (w *Worker) SetExecutable(path string) {
 // is safe to call concurrently: concurrent callers wait for the in-flight
 // start and return once the worker is ready.
 func (w *Worker) Start(ctx context.Context) error {
+	if w.pair[0] != nil {
+		return w.startPair(ctx, (*Worker).Start)
+	}
+	w.beginUse()
+	defer w.endUse()
 	if err := w.acquireStart(ctx); err != nil {
 		return err
 	}
@@ -254,7 +275,38 @@ func workerCommand(ctx context.Context, resolvedExecutable, language string) (*e
 // Run submits the image data URL and returns the parsed result. It waits
 // for the worker to be ready first, so the first request may also perform
 // the initial process warm-up.
-func (w *Worker) Run(ctx context.Context, imageDataURL string) (result Result, err error) {
+func (w *Worker) Run(ctx context.Context, imageDataURL string) (Result, error) {
+	return w.RunImage(ctx, ImageFromDataURL(imageDataURL))
+}
+
+// RunWithRecovery is for persistent engines. A broken pipe means that this
+// worker discarded its child. Retry once on a clean process within the caller's
+// OCR deadline. Cancellations, timeouts and parse errors never trigger a restart.
+func (w *Worker) RunWithRecovery(ctx context.Context, input ImageInput) (result Result, retried bool, err error) {
+	result, err = w.RunImage(ctx, input)
+	if !errors.Is(err, errWorkerInterrupted) {
+		return result, false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, false, err
+	}
+	result, err = w.RunImage(ctx, input)
+	return result, true, err
+}
+
+func (w *Worker) RunImage(ctx context.Context, input ImageInput) (Result, error) {
+	// Defer preparation until an engine owns the pipe. Both language models
+	// can safely write the same immutable command to their separate pipes.
+	prepare := sync.OnceValues(input.command)
+	if w.pair[0] != nil {
+		return w.runPair(ctx, func(engine *Worker, ctx context.Context) (Result, error) {
+			return engine.runCommand(ctx, prepare)
+		})
+	}
+	return w.runCommand(ctx, prepare)
+}
+
+func (w *Worker) runCommand(ctx context.Context, prepare func() (imageCommand, error)) (result Result, err error) {
 	startedAt := time.Now()
 	var queueElapsed, startupElapsed, prepareElapsed, exchangeElapsed, parseElapsed time.Duration
 	var imageWidth, imageHeight, imageSize int
@@ -267,18 +319,14 @@ func (w *Worker) Run(ctx context.Context, imageDataURL string) (result Result, e
 	}()
 	runCtx, cancel := w.runContext(ctx)
 	defer cancel()
+	w.beginUse()
+	defer w.endUse()
 	queueErr := w.acquireRun(runCtx)
 	queueElapsed = time.Since(startedAt)
 	if queueErr != nil {
 		return Result{}, queueErr
 	}
-	restartAfterRun := false
-	defer func() {
-		w.releaseRun()
-		if restartAfterRun {
-			go w.warmAfterFailure()
-		}
-	}()
+	defer w.releaseRun()
 
 	startupStarted := time.Now()
 	if err := w.ensureReady(runCtx); err != nil {
@@ -300,17 +348,11 @@ func (w *Worker) Run(ctx context.Context, imageDataURL string) (result Result, e
 	w.mu.Unlock()
 
 	prepareStarted := time.Now()
-	imageBytes, err := DecodeImageDataURL(imageDataURL)
+	command, err := prepare()
 	if err != nil {
 		return Result{}, err
 	}
-	imageWidth, imageHeight = imageDimensions(imageBytes)
-	imageSize = len(imageBytes)
-
-	command, err := json.Marshal(map[string]string{"image_base64": base64.StdEncoding.EncodeToString(imageBytes)})
-	if err != nil {
-		return Result{}, fmt.Errorf("ocr worker: encode command: %w", err)
-	}
+	imageWidth, imageHeight, imageSize = command.width, command.height, command.size
 	prepareElapsed = time.Since(prepareStarted)
 	if err := runCtx.Err(); err != nil {
 		return Result{}, err
@@ -323,7 +365,7 @@ func (w *Worker) Run(ctx context.Context, imageDataURL string) (result Result, e
 	resultCh := make(chan output, 1)
 	exchangeStarted := time.Now()
 	go func() {
-		if _, err := fmt.Fprintln(stdin, string(command)); err != nil {
+		if err := command.writeTo(stdin); err != nil {
 			resultCh <- output{err: fmt.Errorf("ocr worker: write command: %w", err)}
 			return
 		}
@@ -336,9 +378,8 @@ func (w *Worker) Run(ctx context.Context, imageDataURL string) (result Result, e
 		exchangeElapsed = time.Since(exchangeStarted)
 		// A request already written to the stream cannot be abandoned safely:
 		// its late response would otherwise be consumed by the next capture.
-		// Stop it before releasing the run gate, then warm a clean worker.
+		// Let the next capture wake a clean process, never restart on Escape.
 		w.stopProcess()
-		restartAfterRun = true
 		if errors.Is(runCtx.Err(), context.Canceled) {
 			return Result{}, runCtx.Err()
 		}
@@ -347,8 +388,10 @@ func (w *Worker) Run(ctx context.Context, imageDataURL string) (result Result, e
 		exchangeElapsed = time.Since(exchangeStarted)
 		if out.err != nil {
 			w.stopProcess()
-			restartAfterRun = true
-			return Result{}, out.err
+			if err := runCtx.Err(); err != nil {
+				return Result{}, err
+			}
+			return Result{}, fmt.Errorf("%w: %w", errWorkerInterrupted, out.err)
 		}
 		if err := runCtx.Err(); err != nil {
 			return Result{}, err
@@ -443,14 +486,11 @@ func (w *Worker) ensureReady(ctx context.Context) error {
 	return w.Start(ctx)
 }
 
-func (w *Worker) warmAfterFailure() {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	_ = w.Start(ctx)
-}
-
 // Restart terminates the current process (if any) and starts a fresh one.
 func (w *Worker) Restart(ctx context.Context) error {
+	if w.pair[0] != nil {
+		return w.startPair(ctx, (*Worker).Restart)
+	}
 	if err := w.acquireRun(ctx); err != nil {
 		return err
 	}
@@ -461,6 +501,12 @@ func (w *Worker) Restart(ctx context.Context) error {
 
 // Close terminates the worker process and releases resources.
 func (w *Worker) Close() {
+	if w.pair[0] != nil {
+		for _, engine := range w.pair {
+			engine.Close()
+		}
+		return
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.closed = true
@@ -474,16 +520,21 @@ func (w *Worker) stopProcess() {
 }
 
 func (w *Worker) closeProcessLocked() {
-	if w.stdin != nil {
-		_ = w.stdin.Close()
-		w.stdin = nil
-	}
+	w.stopIdleLocked()
+	// Stop the reader before closing the write end. A large request can
+	// still be blocked writing to a full pipe when the user presses Esc.
 	if w.processGuard != nil {
 		_ = w.processGuard.Close()
 		w.processGuard = nil
 	}
 	if w.cmd != nil {
 		_ = w.cmd.Process.Kill()
+	}
+	if w.stdin != nil {
+		_ = w.stdin.Close()
+		w.stdin = nil
+	}
+	if w.cmd != nil {
 		_ = w.cmd.Wait()
 		w.cmd = nil
 	}

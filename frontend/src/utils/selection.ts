@@ -94,7 +94,10 @@ export function mapCssRectToImageRect(
     return { x: 0, y: 0, width: 0, height: 0 };
   }
 
-  if (!displays || displays.length === 0) {
+  // A single canvas stretches its actual pixel dimensions over the viewport.
+  // Multiplying rounded logical dimensions by the nominal DPI a second time
+  // can shift a crop edge by a pixel, even for a full-screen selection.
+  if (!displays || displays.length <= 1) {
     return ratioMapCssRectToImageRect(rect, cssSize, imageSize);
   }
 
@@ -147,6 +150,18 @@ function ratioMapCssRectToImageRect(rect: Rect, cssSize: Size, imageSize: Size):
     y,
     width: Math.max(0, right - x),
     height: Math.max(0, bottom - y)
+  };
+}
+
+// Restore the display position from the original pixel rectangle. Never scale
+// the last CSS rectangle repeatedly when the window changes DPI or size.
+export function mapImageRectToCssRect(rect: Rect, image: Size, css: Size): Rect | null {
+  if (css.width <= 0 || css.height <= 0 || image.width <= 0 || image.height <= 0) return null;
+  return {
+    x: rect.x * css.width / image.width,
+    y: rect.y * css.height / image.height,
+    width: rect.width * css.width / image.width,
+    height: rect.height * css.height / image.height
   };
 }
 
@@ -446,31 +461,24 @@ export function sampleCanvasColor(canvas: HTMLCanvasElement | null, cssRect: Rec
   return sample ? colorFromImageData(sample.data) : null;
 }
 
-export function sampleCanvasForegroundColor(canvas: HTMLCanvasElement | null, cssRect: Rect): SampledColor | null {
+export function sampleCanvasColors(canvas: HTMLCanvasElement | null, cssRect: Rect) {
   const sample = sampleCanvasImageData(canvas, cssRect);
-  if (!sample) {
-    return null;
-  }
+  const background = sample && colorFromImageData(sample.data);
+  const foreground = sample && background ? foregroundFromImageData(sample.data, background) : null;
+  return { background, foreground };
+}
 
-  const background = colorFromImageData(sample.data);
-  if (!background) {
-    return null;
-  }
-
+function foregroundFromImageData(data: Uint8ClampedArray, background: SampledColor): SampledColor | null {
   let best: SampledColor | null = null;
   let bestDistance = 0;
-  for (let index = 0; index < sample.data.length; index += 4) {
-    const alpha = sample.data[index + 3] / 255;
-    if (alpha <= 0.05) {
-      continue;
-    }
-
-    const red = sample.data[index];
-    const green = sample.data[index + 1];
-    const blue = sample.data[index + 2];
+  for (let index = 0; index < data.length; index += 4) {
+    if (data[index + 3] < 13) continue;
+    const red = data[index];
+    const green = data[index + 1];
+    const blue = data[index + 2];
     const luminance = luminanceForColor(red, green, blue);
-    const distance = colorDistance({ red, green, blue }, background);
-    if (distance < 55 && Math.abs(luminance - background.luminance) < 0.18) {
+    const distance = (red - background.red) ** 2 + (green - background.green) ** 2 + (blue - background.blue) ** 2;
+    if (distance < 55 ** 2 && Math.abs(luminance - background.luminance) < 0.18) {
       continue;
     }
 
@@ -560,59 +568,50 @@ export function isUsableSelection(rect: Rect, minimumSize = 8): boolean {
   return rect.width >= minimumSize && rect.height >= minimumSize;
 }
 
+// The two middle channel values are exact even for an even pixel count.
+// Count byte values instead of allocating and sorting one array per channel.
+function channelMedian(counts: Uint32Array, count: number): number {
+  const lower = Math.floor((count - 1) / 2);
+  const upper = Math.floor(count / 2);
+  let seen = 0;
+  let first = -1;
+  for (let value = 0; value < counts.length; value++) {
+    seen += counts[value];
+    if (first < 0 && seen > lower) first = value;
+    if (seen > upper) return (first + value) / 2;
+  }
+  throw new Error("Incomplete color histogram");
+}
+
 function colorFromImageData(data: Uint8ClampedArray): SampledColor | null {
-  const reds: number[] = [];
-  const greens: number[] = [];
-  const blues: number[] = [];
-  const luminances: number[] = [];
+  const reds = new Uint32Array(256);
+  const greens = new Uint32Array(256);
+  const blues = new Uint32Array(256);
+  // Keep full precision around the contrast threshold. Sort only the visible
+  // prefix in place, so transparent pixels cannot affect either middle value.
+  const luminances = new Float64Array(data.length / 4);
+  let count = 0;
   for (let index = 0; index < data.length; index += 4) {
-    const alpha = data[index + 3] / 255;
-    if (alpha <= 0.05) {
-      continue;
-    }
-
-    const red = data[index] / 255;
-    const green = data[index + 1] / 255;
-    const blue = data[index + 2] / 255;
-    reds.push(data[index]);
-    greens.push(data[index + 1]);
-    blues.push(data[index + 2]);
-    luminances.push(0.2126 * red + 0.7152 * green + 0.0722 * blue);
+    if (data[index + 3] < 13) continue;
+    const red = data[index], green = data[index + 1], blue = data[index + 2];
+    reds[red]++;
+    greens[green]++;
+    blues[blue]++;
+    luminances[count++] = luminanceForColor(red, green, blue);
   }
 
-  if (reds.length === 0) {
-    return null;
-  }
-
+  if (!count) return null;
+  luminances.subarray(0, count).sort();
   return {
-    red: median(reds),
-    green: median(greens),
-    blue: median(blues),
-    luminance: median(luminances)
+    red: channelMedian(reds, count),
+    green: channelMedian(greens, count),
+    blue: channelMedian(blues, count),
+    luminance: (luminances[Math.floor((count - 1) / 2)] + luminances[Math.floor(count / 2)]) / 2
   };
 }
 
 function luminanceForColor(red: number, green: number, blue: number): number {
   return 0.2126 * (red / 255) + 0.7152 * (green / 255) + 0.0722 * (blue / 255);
-}
-
-function colorDistance(
-  left: Pick<SampledColor, "red" | "green" | "blue">,
-  right: Pick<SampledColor, "red" | "green" | "blue">
-): number {
-  const red = left.red - right.red;
-  const green = left.green - right.green;
-  const blue = left.blue - right.blue;
-  return Math.sqrt(red * red + green * green + blue * blue);
-}
-
-function median(values: number[]): number {
-  const sorted = [...values].sort((left, right) => left - right);
-  const middle = Math.floor(sorted.length / 2);
-  if (sorted.length % 2 === 1) {
-    return sorted[middle];
-  }
-  return (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
 function characterUnit(char: string): number {

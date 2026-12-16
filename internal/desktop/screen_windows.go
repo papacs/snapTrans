@@ -19,13 +19,11 @@ var (
 	user32 = windows.NewLazySystemDLL("user32.dll")
 	dwmapi = windows.NewLazySystemDLL("dwmapi.dll")
 
-	procGetSystemMetrics = user32.NewProc("GetSystemMetrics")
-	procMonitorFromRect  = user32.NewProc("MonitorFromRect")
-	procGetMonitorInfoW  = user32.NewProc("GetMonitorInfoW")
-	procDwmFlush         = dwmapi.NewProc("DwmFlush")
-	procWindowFromPoint  = user32.NewProc("WindowFromPoint")
-	procGetAncestor      = user32.NewProc("GetAncestor")
-	procSetWindowRgn     = user32.NewProc("SetWindowRgn")
+	procMonitorFromRect = user32.NewProc("MonitorFromRect")
+	procDwmFlush        = dwmapi.NewProc("DwmFlush")
+	procWindowFromPoint = user32.NewProc("WindowFromPoint")
+	procGetAncestor     = user32.NewProc("GetAncestor")
+	procSetWindowRgn    = user32.NewProc("SetWindowRgn")
 )
 
 // waitForWindowHidden waits for the compositor to apply WindowHide before
@@ -57,7 +55,6 @@ func showWindowSynchronously(ctx context.Context, lifetime context.Context) bool
 }
 
 const (
-	smCyScreen              = 1
 	monitorDefaultToNearest = 2
 	getAncestorRoot         = 2
 )
@@ -65,13 +62,6 @@ const (
 type cursorPoint struct {
 	X int32
 	Y int32
-}
-
-type windowRect struct {
-	Left   int32
-	Top    int32
-	Right  int32
-	Bottom int32
 }
 
 type manualScrollTarget struct {
@@ -188,54 +178,31 @@ func captureManualScrollRegion(window uintptr, rect image.Rectangle) (image.Imag
 	return capture.ScreenRegion(rect)
 }
 
-type windowMonitorInfo struct {
-	Size    uint32
-	Monitor windowRect
-	Work    windowRect
-	Flags   uint32
-}
-
-// availableScreenHeight returns the primary screen's height in logical
-// pixels, or 0 when it cannot be queried.
-func availableScreenHeight() int {
-	value, _, _ := procGetSystemMetrics.Call(smCyScreen)
-	if value == 0 {
-		return 0
+func monitorWorkArea(rect image.Rectangle) image.Rectangle {
+	r := win.RECT{Left: int32(rect.Min.X), Top: int32(rect.Min.Y), Right: int32(rect.Max.X), Bottom: int32(rect.Max.Y)}
+	monitor, _, _ := procMonitorFromRect.Call(uintptr(unsafe.Pointer(&r)), monitorDefaultToNearest)
+	info := win.MONITORINFO{CbSize: uint32(unsafe.Sizeof(win.MONITORINFO{}))}
+	if monitor == 0 || !win.GetMonitorInfo(win.HMONITOR(monitor), &info) {
+		return image.Rectangle{}
 	}
-	return int(value)
+	work := info.RcWork
+	return image.Rect(int(work.Left), int(work.Top), int(work.Right), int(work.Bottom))
 }
 
-// moveWindowToDisplay compensates for Wails v2 WindowSetPosition being
-// relative to the work area of the monitor the window currently occupies.
-// targetX and targetY are physical virtual-desktop coordinates from the
-// screenshot monitor bounds.
-func moveWindowToDisplay(ctx context.Context, targetX int, targetY int) {
+// Move the hidden window entirely onto the selected display before Wails
+// chooses a fullscreen monitor by largest overlap. The previous window may
+// be wider than the target (for example, a portrait secondary monitor).
+func moveWindowToDisplay(ctx context.Context, target captureDisplay) {
+	targetX, targetY := target.x, target.y
+	if target.width > 0 && target.height > 0 {
+		bounds := image.Rect(targetX, targetY, targetX+target.width, targetY+target.height)
+		if placeMainWindow(settingsWindowBounds(bounds, target.scale)) {
+			return
+		}
+	}
+	// Fallback for a host without a native handle. WindowSetPosition uses
+	// offsets from the current monitor's work area.
 	currentX, currentY := runtime.WindowGetPosition(ctx)
-	currentRect := windowRect{
-		Left:   int32(currentX),
-		Top:    int32(currentY),
-		Right:  int32(currentX + 1),
-		Bottom: int32(currentY + 1),
-	}
-	hMonitor, _, _ := procMonitorFromRect.Call(
-		uintptr(unsafe.Pointer(&currentRect)),
-		monitorDefaultToNearest,
-	)
-	if hMonitor == 0 {
-		runtime.WindowSetPosition(ctx, targetX, targetY)
-		return
-	}
-
-	info := windowMonitorInfo{Size: uint32(unsafe.Sizeof(windowMonitorInfo{}))}
-	ret, _, _ := procGetMonitorInfoW.Call(hMonitor, uintptr(unsafe.Pointer(&info)))
-	if ret == 0 {
-		runtime.WindowSetPosition(ctx, targetX, targetY)
-		return
-	}
-
-	runtime.WindowSetPosition(
-		ctx,
-		targetX-int(info.Work.Left),
-		targetY-int(info.Work.Top),
-	)
+	work := monitorWorkArea(image.Rect(currentX, currentY, currentX+1, currentY+1))
+	runtime.WindowSetPosition(ctx, targetX-work.Min.X, targetY-work.Min.Y)
 }

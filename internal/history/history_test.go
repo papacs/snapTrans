@@ -103,6 +103,62 @@ func TestCorruptHistoryWithUnreadableBackupDoesNotEraseOriginal(t *testing.T) {
 	require.Equal(t, broken, raw)
 }
 
+func TestReopenPreservesPreviousValidSnapshot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.json")
+	store := NewStore(path, 5)
+	require.NoError(t, store.Add("first", "one", "to-zh"))
+	require.NoError(t, store.Add("second", "two", "to-zh"))
+	backup, err := os.ReadFile(path + ".bak")
+	require.NoError(t, err)
+	entries, err := NewStore(path, 5).List()
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+	after, err := os.ReadFile(path + ".bak")
+	require.NoError(t, err)
+	require.Equal(t, string(backup), string(after))
+}
+
+func TestLegacyClearRecentSurvivesLaterCorruption(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.json")
+	store := NewStore(path, 5)
+	require.NoError(t, store.Add("removed", "old", "to-zh"))
+	require.NoError(t, store.AddLearning("kept", "saved", "example"))
+	// v0.2.1 ClearRecent and DeleteSaved rewrite only the primary file.
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path+".bak", raw, 0600))
+	require.NoError(t, os.WriteFile(path, []byte(`[{"id":"kept-id","source":"kept","kind":"learning","favorite":true}]`), 0600))
+	store = NewStore(path, 5)
+	entries, err := store.List()
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.NoError(t, os.WriteFile(path, []byte("["), 0600))
+	recovered, err := store.List()
+	require.NoError(t, err)
+	require.Equal(t, entries, recovered)
+}
+
+func TestLegacyClearDoesNotRestoreHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.json")
+	store := NewStore(path, 5)
+	require.NoError(t, store.Add("private", "old", "to-zh"))
+	require.NoError(t, store.Add("another", "old", "to-zh"))
+	require.FileExists(t, path+".bak")
+	// v0.2.1 Clear only removes the live file.
+	require.NoError(t, os.Remove(path))
+	store = NewStore(path, 5)
+	entries, err := store.List()
+	require.NoError(t, err)
+	require.Empty(t, entries)
+	require.NoFileExists(t, path)
+	require.NoError(t, store.Add("after clear", "new", "to-zh"))
+	require.NoError(t, os.WriteFile(path, []byte("["), 0600))
+	entries, err = store.List()
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Equal(t, "after clear", entries[0].Source)
+}
+
 func TestMissingHistoryWithCorruptBackupCanRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "history.json")
 	require.NoError(t, os.WriteFile(path+".bak", []byte(`[{"source":`), 0600))

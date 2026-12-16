@@ -203,11 +203,69 @@ summary:focus-visible,
   }
 
   .settings-header h1 {
+    flex-shrink: 0;
+    white-space: nowrap;
     font-size: 14px;
   }
 
   .settings-header p {
     max-width: 120px;
+  }
+}
+
+[data-testid="settings-footer"] [role="alert"] {
+  max-height: min(15vh, 4rem);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+@media (max-height: 560px), (max-width: 440px) {
+  .settings-header,
+  [data-testid="settings-navigation"],
+  [data-testid="settings-footer"] {
+    padding-block: 6px;
+  }
+
+  .settings-header p,
+  [data-testid="settings-navigation"] [role="tab"] > span > span:last-child {
+    display: none;
+  }
+
+  [data-testid="settings-navigation"] {
+    gap: 4px;
+  }
+
+  [data-testid="settings-navigation"] [role="tab"] {
+    gap: 6px;
+    padding: 5px 8px;
+  }
+
+  [data-testid="settings-scroll"] {
+    padding-block: 8px;
+  }
+
+  .settings-card {
+    padding: 12px;
+  }
+
+  .settings-section-header {
+    margin-bottom: 8px;
+  }
+}
+
+@media (max-width: 440px) {
+  .settings-header h1 + span,
+  [data-testid="settings-navigation"] svg {
+    display: none;
+  }
+
+  [data-testid="settings-navigation"] [role="tab"] {
+    justify-content: center;
+    padding-inline: 2px;
+  }
+
+  [data-testid="settings-footer"] button {
+    padding-inline: 8px;
   }
 }
 

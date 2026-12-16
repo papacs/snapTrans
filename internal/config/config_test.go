@@ -25,6 +25,11 @@ func TestTranslationAndOCRLanguageSettings(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, cfg, got)
 	}
+	cfg.OCRLanguage = "auto"
+	require.NoError(t, store.Save(cfg))
+	auto, err := store.Load()
+	require.NoError(t, err)
+	require.Equal(t, cfg, auto)
 	cfg.TargetLanguage, cfg.OCRLanguage = "invalid", "../model"
 	require.Equal(t, "to-zh", cfg.WithDefaults().TargetLanguage)
 	require.Equal(t, "default", cfg.WithDefaults().OCRLanguage)
@@ -74,6 +79,10 @@ func TestHistoryRecordingDefaultsAndExplicitDisableRoundTrip(t *testing.T) {
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Contains(t, string(raw), `"recordHistory": false`)
+
+	// A legacy profile with no prior opt-out defaults to recording.
+	path = filepath.Join(t.TempDir(), "config.json")
+	store = NewStoreAt(path, "")
 	require.NoError(t, os.WriteFile(path, []byte(`{}`), 0600))
 	cfg, err = store.Load()
 	require.NoError(t, err)

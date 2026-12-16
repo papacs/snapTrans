@@ -29,8 +29,10 @@ const backendMocks = vi.hoisted(() => {
     translationTimeoutSeconds: 60,
     autoDirection: false,
     targetLanguage: "to-zh" as "to-zh" | "to-en" | "to-th",
-    ocrLanguage: "default" as "default" | "th",
+    ocrLanguage: "default" as "default" | "th" | "auto",
     persistentOCR: true,
+    ocrIdleMinutes: 5,
+    lowMemoryMode: false,
     autoCopy: false,
     systemPrompt: "",
     glossary: ""
@@ -88,6 +90,8 @@ const backendMocks = vi.hoisted(() => {
     hideWindow: vi.fn(async () => {}),
     minimizeWindow: vi.fn(() => {}),
     isDesktop: false,
+    reportTranslationTiming: vi.fn(async (_timing: import("./services/backend").TranslationTiming) => {}),
+    getEnvironmentStatus: vi.fn(async (): Promise<import("./services/backend").EnvironmentStatus | null> => null),
     loadConfig: vi.fn(async () => ({ ...defaultConfig })),
     processImage: vi.fn(async (_image: string, _direction: string, _generation: number) => {}),
     translateSelection: vi.fn(async (_id: string, _direction: string, _generation: number) => {}),
@@ -149,7 +153,9 @@ vi.mock("./services/backend", () => ({
   triggerReply: vi.fn(async () => backendMocks.emit("capture-start", {image:"data:image/png;base64,ZmFrZQ==",width:800,height:600,source:"browser",mode:"reply"})),
   setAutoStart: backendMocks.setAutoStart,
   isAutoStartEnabled: backendMocks.isAutoStartEnabled,
-  getEnvironmentStatus: vi.fn(async () => null),
+  getEnvironmentStatus: backendMocks.getEnvironmentStatus,
+  reportTranslationTiming: backendMocks.reportTranslationTiming,
+  requestSettings: vi.fn(async () => backendMocks.emit("settings-open", {})),
   getCodexStatus: backendMocks.getCodexStatus,
   loginCodex: vi.fn(async () => {}),
   cancelCodexLogin: vi.fn(async () => {}),
@@ -338,7 +344,7 @@ describe("App capture cancellation", () => {
     await backendMocks.triggerScreenshot();
     await flushPromises();
     expect(backendMocks.warmReply).not.toHaveBeenCalled();
-    backendMocks.emit("capture-start", {image:"data:image/png;base64,test",width:800,height:600,mode:"reply"});
+    backendMocks.emit("capture-start", {image:"data:image/png;base64,test",captureId:35,width:800,height:600,mode:"reply"});
     await flushPromises();
     expect(backendMocks.warmReply).toHaveBeenCalledExactlyOnceWith("work",directImageInput ? "image" : "ocr");
     expect(wrapper.find("section.cursor-crosshair").exists()).toBe(true);
@@ -347,7 +353,7 @@ describe("App capture cancellation", () => {
     await layer.trigger("mousedown", {button:0,clientX:80,clientY:80});
     await layer.trigger("mouseup", {button:0,clientX:460,clientY:300});
     await flushPromises();
-    expect(backendMocks.startTextAction).toHaveBeenCalledWith(expect.objectContaining({action:"reply",scene:"work",inputMode:directImageInput ? "image" : "ocr"}));
+    expect(backendMocks.startTextAction).toHaveBeenCalledWith(expect.objectContaining({action:"reply",scene:"work",region:{captureId:35,x:80,y:80,width:380,height:220},inputMode:directImageInput ? "image" : "ocr"}));
     expect(backendMocks.warmReply).toHaveBeenCalledTimes(1);
     sessionStorage.removeItem("snaptrans.reply.scene");
   });
@@ -367,6 +373,72 @@ describe("App capture cancellation", () => {
     expect(wrapper.find('[aria-label="Show full translation"]').exists()).toBe(true);
     await wrapper.get('[data-testid="reply-from-result"]').trigger("click"); await flushPromises();
     expect(backendMocks.startTextAction).toHaveBeenCalledWith(expect.objectContaining({action:"reply",inputMode:"image",text:"",region:{x:80,y:80,width:380,height:220}}));
+  });
+
+  async function completedScreenshot(directImageInput = true) {
+    backendMocks.loadConfig.mockResolvedValueOnce({...backendMocks.defaultConfig, directImageInput});
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get("button[aria-label='Capture']").trigger("click");
+    await flushPromises();
+    const layer = wrapper.get("section.cursor-crosshair");
+    await layer.trigger("mousedown", {button:0, clientX:80, clientY:80});
+    await layer.trigger("mousemove", {clientX:460, clientY:300});
+    expect(wrapper.get('[data-testid="transfer-hint"]').text()).toBe(directImageInput ? "发送选区图片" : "只发送文字");
+    await layer.trigger("mouseup", {button:0, clientX:460, clientY:300});
+    await flushPromises();
+    expect(wrapper.find('[data-testid="retranslate"]').exists()).toBe(false);
+    backendMocks.emit("translation-start", {generation:1});
+    backendMocks.emit("translation-token", {generation:1, token:"此通知单"});
+    backendMocks.emit("translation-done", {generation:1});
+    await flushPromises();
+    return wrapper;
+  }
+
+  it("corrects a successful image translation in place and keeps Thai OCR for target changes only in this capture", async () => {
+    const wrapper = await completedScreenshot();
+    const region = { x:80, y:80, width:380, height:220, ocrLanguage:"th" };
+    await wrapper.get('[data-testid="retranslate"]').trigger("click");
+    await wrapper.get('[data-testid="ocr-th"]').trigger("click");
+    expect(backendMocks.translateRegion).toHaveBeenLastCalledWith(region, "to-zh", 2, "ocr");
+    backendMocks.emit("translation-start", {generation:2});
+    backendMocks.emit("translation-token", {generation:2, token:"发票"});
+    backendMocks.emit("translation-done", {generation:2});
+    await flushPromises();
+    expect(wrapper.text()).toContain("发票");
+    expect(wrapper.text()).not.toContain("此通知单");
+    expect(wrapper.find('[data-testid="restore-result"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="retranslate"]').trigger("click");
+    await wrapper.get('[data-testid="target-to-th"]').trigger("click");
+    expect(backendMocks.translateRegion).toHaveBeenLastCalledWith(region, "to-th", 3, "ocr");
+    expect(backendMocks.saveConfig).not.toHaveBeenCalled();
+    backendMocks.emit("capture-start", {image:"data:image/png;base64,ZmFrZQ==",width:800,height:600,source:"browser",mode:"translate"});
+    await flushPromises();
+    expect(wrapper.get('[data-testid="capture-hint"]').text()).toContain("发送选区图片");
+    expect(wrapper.find('[data-testid="restore-result"]').exists()).toBe(false);
+  });
+
+  it("only sends a region to vision after explicit choice and restores the previous result on failure", async () => {
+    const wrapper = await completedScreenshot(false);
+    await wrapper.get('[data-testid="retranslate"]').trigger("click");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flushPromises();
+    expect(wrapper.find('[data-testid="retranslate-menu"]').exists()).toBe(false);
+    expect(backendMocks.hideWindow).not.toHaveBeenCalled();
+    expect(backendMocks.translateRegion).toHaveBeenCalledTimes(1);
+    await wrapper.get('[data-testid="retranslate"]').trigger("click");
+    await wrapper.get('[data-testid="use-image"]').trigger("click");
+    expect(backendMocks.translateRegion).toHaveBeenLastCalledWith({x:80,y:80,width:380,height:220}, "to-zh", 2, "image");
+    backendMocks.emit("workflow-error", {generation:2,stage:"translation",message:"image rejected"});
+    await flushPromises();
+    await wrapper.get('[data-testid="restore-result"]').trigger("click");
+    backendMocks.emit("translation-token", {generation:2, token:"stale"});
+    await flushPromises();
+    expect(wrapper.get('[data-testid="translation-result"]').text()).toBe("此通知单");
+    expect(backendMocks.translateRegion).toHaveBeenCalledTimes(2);
+    await wrapper.get('[data-testid="retranslate"]').trigger("click");
+    await wrapper.get('[data-testid="regenerate"]').trigger("click");
+    expect(backendMocks.translateRegion).toHaveBeenLastCalledWith({x:80,y:80,width:380,height:220,refresh:true}, "to-zh", 4);
   });
 
   it.each([false, true])("offers an explicit OCR retry after vision failure (partial=%s)", async partial => {
@@ -1051,6 +1123,96 @@ describe("App capture cancellation", () => {
     expect(canvas.width * canvas.height > 0).toBe(replace);
   });
 
+  function captureBounds(width: number, height: number) {
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: width, bottom: height, width, height, toJSON: () => ({})
+    } as DOMRect);
+  }
+
+  it("keeps the original pixels for translation, resizing and image copy at fractional DPI", async () => {
+    vi.stubGlobal("Image", class extends MockImage { naturalWidth = 2256; naturalHeight = 1504; });
+    captureBounds(1289, 859);
+    const wrapper = mount(App);
+    await flushPromises();
+    backendMocks.emit("capture-start", {
+      image: "data:image/png;base64,test", captureId: 17, width: 2256, height: 1504, originX: -2256, originY: -424,
+      displays: [{ x: 0, y: 0, width: 1289, height: 859, scale: 1.75 }], source: "wails", mode: "translate"
+    });
+    await flushPromises();
+    const layer = wrapper.get("section.cursor-crosshair");
+    await layer.trigger("mousedown", { clientX: 1289, clientY: 859 });
+    await layer.trigger("mousemove", { clientX: 201, clientY: 120 });
+    expect(wrapper.get('[data-testid="selection-size"]').text()).toBe("1904 × 1294");
+    await layer.trigger("mouseup", { clientX: 201, clientY: 120 });
+    await flushPromises();
+    const region = { captureId: 17, x: 352, y: 210, width: 1904, height: 1294 };
+    expect(backendMocks.translateRegion).toHaveBeenCalledExactlyOnceWith(region, "to-zh", 1);
+    backendMocks.emit("ocr-result", { generation: 1, text: "Test", blocks: [{ text: "Test", x: .1, y: .1, width: .3, height: .1 }] });
+    backendMocks.emit("translation-token", { generation: 1, token: "[1] 译文" });
+    backendMocks.emit("translation-done", { generation: 1 });
+    await flushPromises();
+    captureBounds(1128, 752);
+    window.dispatchEvent(new Event("resize"));
+    await flushPromises();
+    const style = wrapper.get('[data-testid="result-panel"]').attributes("style");
+    expect(stylePx(style, "left")).toBe(176);
+    expect(stylePx(style, "top")).toBe(105);
+    expect(stylePx(style, "width")).toBe(952);
+    expect(stylePx(style, "height")).toBe(647);
+    drawImageMock.mockClear();
+    await wrapper.get("button[aria-label='Copy translated screenshot']").trigger("click");
+    await flushPromises();
+    expect(drawImageMock).toHaveBeenCalledWith(expect.anything(), 352, 210, 1904, 1294, 0, 0, 1904, 1294);
+  });
+
+  it("moves the drag anchor with the frozen frame and keeps the capture ID through a retry", async () => {
+    const wrapper = mount(App);
+    await flushPromises();
+    backendMocks.emit("capture-start", {
+      image: "data:image/png;base64,test", width: 800, height: 600, captureId: 19, source: "wails", mode: "translate"
+    });
+    await flushPromises();
+    const layer = wrapper.get("section.cursor-crosshair");
+    await layer.trigger("mousedown", { clientX: 80, clientY: 70 });
+    captureBounds(400, 300);
+    window.dispatchEvent(new Event("resize"));
+    await layer.trigger("mouseup", { clientX: 260, clientY: 180 });
+    await flushPromises();
+    const region = { captureId: 19, x: 80, y: 70, width: 440, height: 290 };
+    expect(backendMocks.translateRegion).toHaveBeenCalledExactlyOnceWith(region, "to-zh", 1);
+    backendMocks.emit("translation-token", { generation: 1, token: "译文" });
+    backendMocks.emit("translation-done", { generation: 1 });
+    await flushPromises();
+    captureBounds(800, 600);
+    window.dispatchEvent(new Event("resize"));
+    await flushPromises();
+    await wrapper.get("button[aria-label='Reverse translation direction']").trigger("click");
+    await flushPromises();
+    expect(backendMocks.translateRegion).toHaveBeenLastCalledWith(region, "to-en", 2);
+  });
+
+  it("keeps the edited crop and negative desktop origin when the viewport changes", async () => {
+    const wrapper = mount(App);
+    await flushPromises();
+    backendMocks.emit("capture-start", {
+      image: "data:image/png;base64,test", width: 800, height: 600, captureId: 22, originX: -800, originY: -300,
+      source: "wails", mode: "screenshot"
+    });
+    await flushPromises();
+    const layer = wrapper.get("section.cursor-crosshair");
+    await layer.trigger("mousedown", { clientX: 80, clientY: 70 });
+    await layer.trigger("mouseup", { clientX: 520, clientY: 360 });
+    await flushPromises();
+    const canvas = wrapper.get<HTMLCanvasElement>('[data-testid="screenshot-viewport"] canvas').element;
+    captureBounds(400, 300);
+    window.dispatchEvent(new Event("resize"));
+    await flushPromises();
+    expect(stylePx(wrapper.get('[data-testid="screenshot-viewport"]').attributes("style"), "width")).toBe(220);
+    expect(canvas.width).toBe(440);
+    await wrapper.get('[data-testid="screenshot-scroll-down"]').trigger("click");
+    expect(backendMocks.beginScrollingScreenshot).toHaveBeenCalledWith({ captureId: 22, x: -720, y: -230, width: 440, height: 290 });
+  });
+
   it("keeps drawing when the pointer leaves the capture surface and shows the clamped size", async () => {
     const wrapper = mount(App);
     await flushPromises();
@@ -1492,7 +1654,7 @@ describe("App capture cancellation", () => {
     expect(result.classes()).toContain("overflow-y-auto");
   });
 
-  it("batches streamed translation fragments into one animation-frame update", async () => {
+  it("shows the first translated fragment immediately and batches the rest per frame", async () => {
     const frames: FrameRequestCallback[] = [];
     const requestFrame = vi.fn((callback: FrameRequestCallback) => {
       frames.push(callback);
@@ -1516,6 +1678,7 @@ describe("App capture cancellation", () => {
     await flushPromises();
 
     expect(requestFrame).toHaveBeenCalledTimes(1);
+    expect(wrapper.text()).toContain("流式");
     expect(wrapper.text()).not.toContain("流式翻译");
 
     frames.shift()?.(16);
@@ -1606,13 +1769,12 @@ describe("App capture cancellation", () => {
       box("Pick one near the top for the work you have in mind.", 26, 163, 517, 20),
       box("NEXT", 27, 366, 33, 16),
     ] });
-    backendMocks.emit("translation-token", { generation: 1, token: "[1]" });
-    frames.shift()?.(0);
+    backendMocks.emit("translation-token", { generation: 1, token: "[" });
+    backendMocks.emit("translation-token", { generation: 1, token: "1]" });
     await flushPromises();
     expect(wrapper.find("[data-testid='translation-progress']").exists()).toBe(true);
     expect(wrapper.findAll("[data-testid='ocr-block']")).toHaveLength(0);
     backendMocks.emit("translation-token", { generation: 1, token: " 嗨，" });
-    frames.shift()?.(16);
     await flushPromises();
     expect(wrapper.get("[data-testid='ocr-block']").text()).toBe("嗨，");
 
@@ -2244,6 +2406,17 @@ describe("App capture cancellation", () => {
     expect(wrapper.text()).toContain("选中的段落");
     expect(wrapper.get("[data-testid='translation-line']").attributes("style")).toContain("background-color: rgb(255, 255, 255)");
   });
+  it("keeps native result refresh text-only",async()=>{
+    const wrapper=await nativeResult();
+    backendMocks.emit("translation-token",{generation:1,token:"[1] 选中文字"});
+    backendMocks.emit("translation-done",{generation:1});await flushPromises();
+    await wrapper.get('[data-testid="retranslate"]').trigger("click");
+    expect(wrapper.find('[data-testid="use-image"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="ocr-th"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="regenerate"]').trigger("click");
+    expect(backendMocks.translateSelection).toHaveBeenLastCalledWith("selection-1","to-zh",2,true);
+    expect(backendMocks.translateRegion).not.toHaveBeenCalled();
+  });
   it("reverses and retries a native selection without falling back to OCR",async()=>{
     const wrapper=await nativeResult();
     backendMocks.emit("translation-token",{generation:1,token:"[1] 选中文字"});backendMocks.emit("translation-done",{generation:1});await flushPromises();
@@ -2555,6 +2728,60 @@ describe("App capture cancellation", () => {
     expect(drawImageMock).not.toHaveBeenCalled();
   });
 
+  it("preserves dates, decimals, spacing and list numbers in vision output and copied text", async () => {
+    backendMocks.loadConfig.mockResolvedValueOnce({...backendMocks.defaultConfig,directImageInput:true});
+    const wrapper = await completedCopyResult({complete:false});
+    const body = "\n2026-12-16\n\n1. 第一项\n2. 第二项\n1.25 USD";
+    backendMocks.emit("translation-token", {generation:1,token:body});
+    backendMocks.emit("translation-done",{generation:1});
+    await flushPromises();
+    expect(wrapper.get('[data-testid="translation-result"]').text()).toBe("测试译文" + body);
+    await wrapper.get('[aria-label="Show full translation"]').trigger("click");
+    window.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape"}));
+    await flushPromises();
+    expect(wrapper.find('[data-testid="full-translation"]').exists()).toBe(false);
+    expect(backendMocks.hideWindow).not.toHaveBeenCalled();
+    await wrapper.get('[aria-label="Show full translation"]').trigger("click");
+    await wrapper.get('[data-testid="copy-full-text"]').trigger("click");
+    expect(backendMocks.copyText).toHaveBeenCalledWith("测试译文" + body);
+  });
+
+  it("copies the full translated paragraph as a separate card even when the overlay is truncated", async () => {
+    const wrapper = await completedCopyResult({complete:false,withBlocks:true});
+    backendMocks.emit("translation-token",{generation:1,token:"很长的译文".repeat(100)+"结束标记"});
+    backendMocks.emit("translation-done",{generation:1});
+    await flushPromises();
+    const context = document.createElement("canvas").getContext("2d")!;
+    vi.mocked(context.fillText).mockClear();
+    drawImageMock.mockClear();
+    await wrapper.get('[aria-label="Show full translation"]').trigger("click");
+    await wrapper.get('[data-testid="copy-full-image"]').trigger("click");
+    await flushPromises();
+    expect(vi.mocked(context.fillText).mock.calls.map(call => call[0]).join("")).toContain("结束标记");
+    expect(drawImageMock).not.toHaveBeenCalled();
+    expect(backendMocks.copyImageDataUrl).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the full text available when a card is too tall for the clipboard", async () => {
+    backendMocks.loadConfig.mockResolvedValueOnce({ ...backendMocks.defaultConfig, directImageInput: true });
+    const wrapper = await completedCopyResult({ complete: false });
+    const extra = "\n1.25 USD".repeat(700);
+    backendMocks.emit("translation-token", { generation: 1, token: extra });
+    backendMocks.emit("translation-done", { generation: 1 });
+    await flushPromises();
+    await wrapper.get('[aria-label="Show full translation"]').trigger("click");
+    await wrapper.get('[data-testid="copy-full-image"]').trigger("click");
+    await flushPromises();
+    expect(backendMocks.copyImageDataUrl).not.toHaveBeenCalled();
+    expect(wrapper.get('[data-testid="full-translation"] [role="status"]').text()).toContain("请复制文字");
+    await wrapper.get('[data-testid="full-translation-backdrop"]').trigger("click");
+    expect(wrapper.find('[data-testid="full-translation"]').exists()).toBe(false);
+    expect(backendMocks.hideWindow).not.toHaveBeenCalled();
+    await wrapper.get('[aria-label="Show full translation"]').trigger("click");
+    await wrapper.get('[data-testid="copy-full-text"]').trigger("click");
+    expect(backendMocks.copyText).toHaveBeenCalledWith("测试译文" + extra);
+  });
+
   it("keeps vision paragraphs readable and scrollable when the selection is too short", async () => {
     backendMocks.loadConfig.mockResolvedValueOnce({...backendMocks.defaultConfig,directImageInput:true});
     const wrapper = await completedCopyResult({ complete: false });
@@ -2714,6 +2941,14 @@ describe("App capture cancellation", () => {
     expect(backendMocks.saveConfig).toHaveBeenLastCalledWith(expect.objectContaining({
       autoDirection: true, ocrLanguage: "th"
     }), expect.any(Boolean));
+  });
+
+  it("requests automatic OCR on a single selection without updating preferences", async () => {
+    const wrapper = await completedScreenshot();
+    await wrapper.get('[data-testid="retranslate"]').trigger("click");
+    await wrapper.get('[data-testid="ocr-auto"]').trigger("click");
+    expect(backendMocks.translateRegion).toHaveBeenLastCalledWith(expect.objectContaining({ocrLanguage:"auto"}), "to-zh", 2, "ocr");
+    expect(backendMocks.saveConfig).not.toHaveBeenCalled();
   });
 
   it("submits Thai on release, shows the overlay and resets a temporary reversal on the next capture", async () => {
@@ -2908,6 +3143,47 @@ describe("settings drafts and history", () => {
   await flushPromises();
   return wrapper;
  }
+ it("points to the affected settings for unavailable hotkeys and a missing Thai pack", async () => {
+  backendMocks.getEnvironmentStatus.mockResolvedValueOnce({
+    ocrStatus:"thai",ocrReady:false,ocrDetail:"OCR",apiKeyConfigured:true,shortcut:"Alt+Q",
+    screenshotShortcut:"Alt+W",unavailableShortcuts:["Alt+Q"]
+  });
+  const wrapper = await settings();
+  expect(wrapper.get('[data-testid="ocr-status"]').text()).toContain("泰语 + 英文");
+  expect(wrapper.get('[data-testid="shortcut-warning"]').text()).toContain("Alt+Q");
+  await wrapper.get('[data-testid="ocr-status"]').trigger("click");
+  expect(wrapper.get('[data-testid="settings-tab-translation"]').attributes("aria-selected")).toBe("true");
+  await wrapper.get('[data-testid="shortcut-warning"]').trigger("click");
+  expect(wrapper.get('[data-testid="settings-tab-capture"]').attributes("aria-selected")).toBe("true");
+ });
+ it("saves the optional low memory renderer independently of OCR settings", async () => {
+  const wrapper = await settings();
+  await wrapper.get('[data-testid="settings-tab-capture"]').trigger("click");
+  const mode = wrapper.get<HTMLInputElement>('[data-testid="low-memory-mode"]');
+  expect(mode.element.checked).toBe(false);
+  expect(mode.element.closest('label')?.textContent).toMatch(/托盘|tray/);
+  await mode.setValue(true);
+  await wrapper.get("form").trigger("submit");
+  await flushPromises();
+  expect(backendMocks.saveConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+    lowMemoryMode: true, persistentOCR: true, ocrIdleMinutes: 5
+  }), expect.any(Boolean));
+ });
+ it("preserves the idle limit when prewarming is toggled and saves numeric minutes", async () => {
+  const wrapper = await settings();
+  await wrapper.get('[data-testid="settings-tab-capture"]').trigger("click");
+  const limit = '[data-testid="ocr-idle-minutes"]';
+  const toggle = wrapper.get('[data-testid="persistent-ocr-toggle"]');
+  expect(wrapper.get<HTMLSelectElement>(limit).element.value).toBe("5");
+  await wrapper.get(limit).setValue("0");
+  await toggle.setValue(false);
+  expect(wrapper.find(limit).exists()).toBe(false);
+  await toggle.setValue(true);
+  expect(wrapper.get<HTMLSelectElement>(limit).element.value).toBe("0");
+  await wrapper.get("form").trigger("submit");
+  await flushPromises();
+  expect(backendMocks.saveConfig).toHaveBeenLastCalledWith(expect.objectContaining({persistentOCR:true, ocrIdleMinutes:0}),expect.any(Boolean));
+ });
  it("loads history only on demand and renders it in small batches", async () => {
   backendMocks.getHistory.mockClear();
   backendMocks.getHistory.mockResolvedValueOnce(Array.from({length:90}, (_,index) => ({

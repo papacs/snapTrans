@@ -39,6 +39,8 @@ type Config struct {
 	SystemPrompt              string   `json:"systemPrompt"`
 	Glossary                  string   `json:"glossary"`
 	PersistentOCR             bool     `json:"persistentOCR"`
+	LowMemoryMode             bool     `json:"lowMemoryMode"`
+	OCRIdleMinutes            int      `json:"ocrIdleMinutes"`
 	AutoCopy                  bool     `json:"autoCopy"`
 	RecordHistory             bool     `json:"recordHistory"`
 }
@@ -73,12 +75,20 @@ type persistedConfig struct {
 	SystemPrompt              string             `json:"systemPrompt"`
 	Glossary                  string             `json:"glossary"`
 	PersistentOCR             *bool              `json:"persistentOCR"`
+	LowMemoryMode             bool               `json:"lowMemoryMode"`
+	OCRIdleMinutes            *int               `json:"ocrIdleMinutes"`
 	AutoCopy                  *bool              `json:"autoCopy"`
 	RecordHistory             *bool              `json:"recordHistory"`
 }
 
 func (p persistedConfig) Config() Config {
+	idle := Default().OCRIdleMinutes
+	if p.OCRIdleMinutes != nil {
+		idle = *p.OCRIdleMinutes
+	}
 	return Config{
+		LowMemoryMode:             p.LowMemoryMode,
+		OCRIdleMinutes:            idle,
 		Features:                  loadedFeatures(p.Features),
 		UILanguage:                p.UILanguage,
 		Theme:                     p.Theme,
@@ -133,6 +143,7 @@ func Default() Config {
 		TargetLanguage:            "to-zh",
 		OCRLanguage:               "default",
 		PersistentOCR:             true,
+		OCRIdleMinutes:            5,
 		RecordHistory:             true,
 	}
 }
@@ -188,6 +199,16 @@ func (s *Store) Load() (Config, error) {
 		return cfg, err
 	}
 
+	// A v0.2.1 settings save omits this field. Respect a prior opt-out
+	// without merging credentials, endpoints or other stale settings.
+	if saved.RecordHistory == nil {
+		var backup struct {
+			RecordHistory *bool `json:"recordHistory"`
+		}
+		if data, err := os.ReadFile(s.Path + ".bak"); err == nil && json.Unmarshal(data, &backup) == nil {
+			saved.RecordHistory = backup.RecordHistory
+		}
+	}
 	loaded := saved.Config()
 	if strings.HasPrefix(loaded.APIKey, secretPrefix) {
 		plain, err := decryptSecret(loaded.APIKey)
@@ -195,6 +216,14 @@ func (s *Store) Load() (Config, error) {
 			return cfg, fmt.Errorf("decrypt api key: %w", err)
 		}
 		loaded.APIKey = plain
+	}
+	// Only missing flags inherit the .env value. Older .env.sample files
+	// commonly set both flags to true, even after the user saved false.
+	if saved.PersistentOCR == nil {
+		loaded.PersistentOCR = cfg.PersistentOCR
+	}
+	if saved.AutoDirection == nil && saved.TargetLanguage == "" {
+		loaded.AutoDirection = cfg.AutoDirection
 	}
 	applyEnvFallback(&loaded, env)
 	return loaded, nil
@@ -222,6 +251,10 @@ func (s *Store) Save(cfg Config) error {
 		return err
 	}
 
+	// Keep both copies in sync when changing consent, including the first
+	// save with recording disabled. Other edits keep the previous revision.
+	resetHistoryPreference := !cfg.RecordHistory
+
 	// Legacy versions stored plaintext keys. Never copy those bytes into a
 	// recovery file while migrating to DPAPI, including an older backup.
 	for _, path := range []string{s.Path, s.Path + ".bak"} {
@@ -234,6 +267,9 @@ func (s *Store) Save(cfg Config) error {
 		}
 		var previous persistedConfig
 		if json.Unmarshal(previousRaw, &previous) == nil {
+			if path == s.Path && previous.RecordHistory != nil {
+				resetHistoryPreference = *previous.RecordHistory != cfg.RecordHistory
+			}
 			for _, key := range []string{previous.APIKey, previous.DeepSeekAPIKey} {
 				if key != "" && !strings.HasPrefix(key, secretPrefix) {
 					return jsonfile.Reset(s.Path, raw)
@@ -241,15 +277,23 @@ func (s *Store) Save(cfg Config) error {
 			}
 		}
 	}
+	if resetHistoryPreference {
+		return jsonfile.Reset(s.Path, raw)
+	}
 	return jsonfile.Write(s.Path, raw)
 }
 
 func (c Config) WithDefaults() Config {
 	defaults := Default()
+	switch c.OCRIdleMinutes {
+	case 0, 1, 5, 15:
+	default:
+		c.OCRIdleMinutes = defaults.OCRIdleMinutes
+	}
 	if c.TargetLanguage != "to-en" && c.TargetLanguage != "to-th" {
 		c.TargetLanguage = defaults.TargetLanguage
 	}
-	if c.OCRLanguage != "th" {
+	if c.OCRLanguage != "th" && c.OCRLanguage != "auto" {
 		c.OCRLanguage = defaults.OCRLanguage
 	}
 	if c.Provider == "" {
@@ -363,22 +407,16 @@ func applyEnvFallback(cfg *Config, env map[string]string) {
 			cfg.TranslationTimeoutSeconds = parsed
 		}
 	}
-	// Legacy installations used the env flag. An explicit target saved by the
-	// language selector takes precedence over a leftover .env.sample default.
-	if cfg.TargetLanguage == "" && env["SNAPTRANS_AUTO_DIRECTION"] != "" {
-		if parsed, err := strconv.ParseBool(env["SNAPTRANS_AUTO_DIRECTION"]); err == nil {
-			cfg.AutoDirection = parsed
-		}
-	}
-	if env["SNAPTRANS_PERSISTENT_OCR"] != "" {
-		if parsed, err := strconv.ParseBool(env["SNAPTRANS_PERSISTENT_OCR"]); err == nil {
-			cfg.PersistentOCR = parsed
-		}
-	}
 	*cfg = cfg.WithDefaults()
 }
 
 func applyEnvOverrides(cfg *Config, env map[string]string) {
+	if flag, err := strconv.ParseBool(env["SNAPTRANS_AUTO_DIRECTION"]); err == nil {
+		cfg.AutoDirection = flag
+	}
+	if flag, err := strconv.ParseBool(env["SNAPTRANS_PERSISTENT_OCR"]); err == nil {
+		cfg.PersistentOCR = flag
+	}
 	if value := firstNonEmpty(env["LLM_API_KEY"], env["LITELLM_API_KEY"], env["DEEPSEEK_API_KEY"]); value != "" {
 		cfg.APIKey = value
 	}

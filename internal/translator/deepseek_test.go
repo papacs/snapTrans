@@ -78,6 +78,9 @@ func TestTryFastTranslationDeclinesMixedUnknownText(t *testing.T) {
 }
 
 func TestDetectDirectionChoosesByDominantScript(t *testing.T) {
+	require.Equal(t, DirectionToEnglish, DetectDirection("订单金额 1,250.00 2026-12-16"))
+	require.Equal(t, DirectionToChinese, DetectDirection("注文番号を確認してください"))
+	require.Equal(t, DirectionToChinese, DetectDirection("付款金額 확인 방법"))
 	for _, source := range []string{"ใบแจ้งหนี้", "Total ยอดรวม 1,250 บาท", "合计金额 ยอดรวม"} {
 		require.Equal(t, DirectionToChinese, DetectDirection(source))
 	}
@@ -201,6 +204,27 @@ func TestTryFastTranslationChineseToEnglish(t *testing.T) {
 
 	require.True(t, ok)
 	require.Equal(t, "Settings\nSave\nAbout", translated)
+}
+
+func TestWholeUITranslationPairsAndMixedContent(t *testing.T) {
+	for _, pair := range uiLabelPairs {
+		got, ok := TryFastTranslation(pair.english, DirectionToChinese)
+		require.True(t, ok)
+		require.Equal(t, pair.chinese, got)
+		got, ok = TryFastTranslation(pair.chinese, DirectionToEnglish)
+		require.True(t, ok)
+		require.Equal(t, pair.english, got)
+	}
+	labels, ok := TryFastTranslation(" SAVE CHANGES\r\nDiscard changes\nCancel", DirectionToChinese)
+	require.True(t, ok)
+	require.Equal(t, "保存更改\n放弃更改\n取消", labels)
+	for _, source := range []string{"Save changes to this file?", "Open file\n$100", "Copy image\nCustom tab"} {
+		text, ok := TryFastTranslation(source, DirectionToChinese)
+		require.False(t, ok)
+		require.Empty(t, text)
+	}
+	_, ok = TryFastTranslation("Select all", DirectionToThai)
+	require.False(t, ok)
 }
 
 func TestTryFastTranslationDeclinesSentenceText(t *testing.T) {

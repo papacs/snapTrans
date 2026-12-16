@@ -12,10 +12,13 @@ export type TranslationDirection = "to-zh" | "to-en" | "to-th";
 // dominant script in the OCR text: Chinese-dominated text is translated to
 // English, otherwise to Chinese.
 export function detectDirectionForText(text: string): TranslationDirection {
-  const sample = Array.from(text.replace(/\s/g, ""));
-  const han = sample.filter(char => /\p{Script=Han}/u.test(char)).length;
-  const thai = sample.filter(char => /\p{Script=Thai}/u.test(char) && /\p{L}/u.test(char)).length;
-  return han > thai && han / sample.length > 0.35 ? "to-en" : "to-zh";
+  const letters = text.match(/\p{L}/gu) ?? [];
+  const han = letters.filter(char => /\p{Script=Han}/u.test(char)).length;
+  const thai = letters.filter(char => /\p{Script=Thai}/u.test(char)).length;
+  const kana = letters.filter(char => /[\p{Script=Katakana}\p{Script=Hiragana}]/u.test(char)).length;
+  const hangul = letters.filter(char => /\p{Script=Hangul}/u.test(char)).length;
+  if ((kana >= 2 || hangul >= 2) && (kana + hangul) * 8 >= letters.length) return "to-zh";
+  return han > thai && han * 100 > letters.length * 35 ? "to-en" : "to-zh";
 }
 
 export function parseTranslationOutput(rawText: string, regionCount?: number): ParsedTranslationOutput {

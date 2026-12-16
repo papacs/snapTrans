@@ -57,6 +57,7 @@ func (a *App) stopBackgroundWork() {
 	a.invalidateCaptureRequest()
 	a.cancelProcessing()
 	a.cancelTextAction()
+	a.ocrCache.Clear()
 	codex.CloseIdle()
 }
 

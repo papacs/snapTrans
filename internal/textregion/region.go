@@ -2,6 +2,7 @@
 package textregion
 
 type Block struct {
+	Confidence float64 `json:"-"` // Local recognition score only.
 	Background string  `json:"background,omitempty"`
 	Foreground string  `json:"foreground,omitempty"`
 	Text       string  `json:"text"`

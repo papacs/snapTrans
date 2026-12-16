@@ -26,7 +26,7 @@
         <a class="brand" href="/en/" aria-label="snapTrans home"><span class="brand-mark" aria-hidden="true"><i></i><i></i></span><span>snapTrans</span></a>
         <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" data-nav-toggle><span></span><span></span><span class="sr-only">Open navigation</span></button>
         <nav class="site-nav" id="site-nav" aria-label="Main navigation" data-nav>
-          <a href="#workflow">Workflow</a><a href="#features">Capabilities</a><a href="#privacy">Privacy</a><a href="#pricing">Open source &amp; sponsor</a><a href="/en/support">Support</a><a class="lang-switch" href="/" lang="zh-CN">中文</a><a class="nav-download" href="https://github.com/papacs/snapTrans/releases/latest" rel="noreferrer">Download v0.2.0 <span>↗</span></a>
+          <a href="#workflow">Workflow</a><a href="#features">Capabilities</a><a href="#privacy">Privacy</a><a href="#pricing">Open source &amp; sponsor</a><a href="/en/support">Support</a><a class="lang-switch" href="/" lang="zh-CN">中文</a><a class="nav-download" href="https://github.com/papacs/snapTrans/releases/latest" rel="noreferrer">Download stable <span>↗</span></a>
         </nav>
       </div>
     </header>
@@ -39,7 +39,7 @@
             <h1>See it.<br /><em>Select it. Understand it.</em></h1>
             <p class="hero-lead">No screenshot, paste, or window switching. Select text or draw around the screen, release the mouse, and read the translation where the original was.</p>
             <div class="hero-actions"><a class="button button-light" href="https://github.com/papacs/snapTrans/releases/latest" rel="noreferrer">Download for Windows <span aria-hidden="true">↓</span></a><a class="button button-line" href="https://github.com/papacs/snapTrans" rel="noreferrer">View on GitHub <span aria-hidden="true">↗</span></a></div>
-            <p class="availability"><span class="status-dot"></span>v0.2.0 available</p>
+            <p class="availability"><span class="status-dot"></span>Windows x64 · Stable</p>
           </div>
           <div class="hero-product reveal delay-1">
             <div class="product-label"><span>IN-PLACE / PREVIEW</span><strong>Alt + Q</strong></div>
@@ -65,14 +65,14 @@
         </div>
       </section>
 
-      <section class="signal-strip" aria-label="Product qualities"><div class="shell signal-grid"><div><span>01</span><strong>Local recognition</strong><small>Screenshot pixels stay on-device</small></div><div><span>02</span><strong>In-place translation</strong><small>Keep the context you were reading</small></div><div><span>03</span><strong>Bring your own key</strong><small>OpenAI-compatible APIs</small></div><div><span>04</span><strong>No telemetry</strong><small>No product analytics</small></div></div></section>
+      <section class="signal-strip" aria-label="Product qualities"><div class="shell signal-grid"><div><span>01</span><strong>Local recognition</strong><small>Text only by default</small></div><div><span>02</span><strong>In-place translation</strong><small>Keep the context you were reading</small></div><div><span>03</span><strong>Bring your own key</strong><small>OpenAI-compatible APIs</small></div><div><span>04</span><strong>No telemetry</strong><small>No product analytics</small></div></div></section>
 
       <section class="section workflow shell" id="workflow">
         <div class="section-index reveal"><span>01</span><p>Essential workflow</p></div>
         <div class="section-intro reveal"><p class="kicker">Speed is more than one less button</p><h2>Translation should not interrupt reading.</h2><p>snapTrans folds capture, OCR, translation, and presentation into one action. There is no confirmation dialog and no second input box to find.</p></div>
         <ol class="workflow-list">
           <li class="reveal"><span>01</span><div><h3>Press the shortcut</h3><p>Alt + Q by default. A reliable text selection is read directly; otherwise screen selection opens.</p></div><kbd>Alt + Q</kbd></li>
-          <li class="reveal"><span>02</span><div><h3>Release the mouse</h3><p>Local RapidOCR starts immediately and determines the translation direction.</p></div><i>0 confirmations</i></li>
+          <li class="reveal"><span>02</span><div><h3>Release the mouse</h3><p>Local OCR runs by default and translation starts immediately.</p></div><i>0 confirmations</i></li>
           <li class="reveal"><span>03</span><div><h3>Keep reading</h3><p>The translation streams into the original region. Copy, reverse direction, or simply continue.</p></div><i>In place</i></li>
         </ol>
       </section>
@@ -93,8 +93,8 @@
 
       <section class="section privacy-section" id="privacy"><div class="shell privacy-layout">
         <div class="section-index reveal"><span>03</span><p>Data boundary</p></div>
-        <div class="privacy-statement reveal"><p class="kicker">Privacy is an architecture choice</p><h2>The screenshot stays here.<br />The model sees text.</h2><p>Capture and OCR happen on your computer. Recognized text goes to your chosen model provider only when you ask for a translation, explanation, or summary.</p><a class="text-link" href="/en/privacy">Read the full privacy policy <span>→</span></a></div>
-        <div class="privacy-facts reveal delay-1"><div><strong>LOCAL</strong><p>RapidOCR runs on-device. Screenshot pixels are not uploaded.</p></div><div><strong>ENCRYPTED</strong><p>The API key is protected locally with Windows DPAPI.</p></div><div><strong>YOUR PROVIDER</strong><p>Choose DeepSeek, self-hosted LiteLLM, or another compatible endpoint.</p></div><div><strong>NO TELEMETRY</strong><p>No product analytics; diagnostic logs stay local.</p></div></div>
+        <div class="privacy-statement reveal"><p class="kicker">Privacy is an architecture choice</p><h2>Choose what the model sees.</h2><p>By default, local OCR sends only text to your provider. Versions with direct image input can also send the selected image. Native text selection always sends text only.</p><a class="text-link" href="/en/privacy">Read the full privacy policy <span>→</span></a></div>
+        <div class="privacy-facts reveal delay-1"><div><strong>LOCAL</strong><p>Local OCR runs on your device and sends text only.</p></div><div><strong>ENCRYPTED</strong><p>The API key is protected locally with Windows DPAPI.</p></div><div><strong>YOUR PROVIDER</strong><p>Choose DeepSeek, self-hosted LiteLLM, or another compatible endpoint.</p></div><div><strong>NO TELEMETRY</strong><p>No product analytics; diagnostic logs stay local.</p></div></div>
       </div></section>
 
       <section class="section pricing-section shell" id="pricing">
@@ -118,7 +118,7 @@
 
       <section class="section faq-section shell">
         <div class="section-index reveal"><span>05</span><p>Questions</p></div>
-        <div class="faq-layout"><h2 class="reveal">A few things<br />worth knowing.</h2><div class="faq-list"><details class="reveal"><summary>Do I need an API key?</summary><p>Not for capture or local OCR. Online translation needs a key for DeepSeek, LiteLLM, or another OpenAI-compatible provider, which may charge separately.</p></details><details class="reveal"><summary>Does the model receive my screenshot?</summary><p>No. RapidOCR recognizes the screenshot locally and snapTrans sends only the resulting text for translation.</p></details><details class="reveal"><summary>Is macOS supported?</summary><p>The current target is Windows 10/11. A Mac version is planned, with native work required for capture permissions, shortcuts, and secure key storage.</p></details><details class="reveal"><summary>When will it reach Microsoft Store?</summary><p>Store certification is being prepared. For now, download v0.2.0 from GitHub Releases.</p></details></div></div>
+        <div class="faq-layout"><h2 class="reveal">A few things<br />worth knowing.</h2><div class="faq-list"><details class="reveal"><summary>Do I need an API key?</summary><p>Not for capture or local OCR. Use a key for DeepSeek, LiteLLM, or another compatible provider. Versions with Codex support also accept a signed-in ChatGPT subscription. Provider charges may apply.</p></details><details class="reveal"><summary>Does the model receive my screenshot?</summary><p>The default OCR mode sends text only. Where available, direct image input sends the selected area to your configured model for translation or reply drafting.</p></details><details class="reveal"><summary>Is macOS supported?</summary><p>The current target is Windows 10/11. A Mac version is planned, with native work required for capture permissions, shortcuts, and secure key storage.</p></details><details class="reveal"><summary>When will it reach Microsoft Store?</summary><p>Store certification is being prepared. For now, download the latest stable version from GitHub Releases.</p></details></div></div>
       </section>
 
       <section class="final-cta"><div class="shell reveal"><div><span>snapTrans / Windows</span><h2>Switch windows less.<br />Keep your attention longer.</h2></div><a class="button button-light" href="https://github.com/papacs/snapTrans/releases/latest" rel="noreferrer">Download for Windows <span>↓</span></a></div></section>

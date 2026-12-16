@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"snaptrans/internal/childprocess"
+	"snaptrans/internal/version"
 )
 
 type Model struct {
@@ -138,7 +139,7 @@ func start(ctx context.Context, path string) (*connection, error) {
 	c := &connection{ctx: ctx, cmd: cmd, in: in, out: bufio.NewScanner(out), dir: dir, processGuard: guard}
 	c.out.Buffer(make([]byte, 4096), 4<<20)
 	err = c.call("initialize", map[string]any{"clientInfo": map[string]string{
-		"name": "snaptrans", "title": "snapTrans", "version": "0.2.1",
+		"name": "snaptrans", "title": "snapTrans", "version": version.Number,
 	}}, nil)
 	if err == nil {
 		err = c.send(map[string]any{"method": "initialized", "params": map[string]any{}})
@@ -673,7 +674,7 @@ streamLoop:
 		case "error":
 			if event.Error != nil && event.Error.Message != "" {
 				lastUpstreamError = event.Error.Message
-				slog.Warn("Codex upstream error", "message", lastUpstreamError, "will_retry", event.WillRetry)
+				slog.Warn("Codex upstream error", "will_retry", event.WillRetry)
 				if !event.WillRetry {
 					return output.String(), fmt.Errorf("Codex stream: %s", lastUpstreamError)
 				}

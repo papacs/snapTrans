@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="snapTrans 隐私政策：截图和 OCR 在本地处理，翻译时仅向用户配置的服务发送识别文本。" />
+    <meta name="description" content="snapTrans 默认使用本地 OCR，直接看图模式将框选区域发送给你选择的模型服务。" />
     <link rel="canonical" href="https://snaptrans.heyluckyme.com/privacy" />
     <link rel="alternate" hreflang="zh-CN" href="https://snaptrans.heyluckyme.com/privacy" />
     <link rel="alternate" hreflang="en" href="https://snaptrans.heyluckyme.com/en/privacy" />
@@ -14,15 +14,16 @@
   <body>
     <header class="site-header"><div class="shell nav-wrap"><a class="brand" href="/"><span class="brand-mark">S</span><span>snapTrans</span></a><nav class="site-nav"><a href="/">返回首页</a><a href="/support">帮助</a><a href="mailto:admin@heyluckyme.com">联系我们</a><a class="lang-switch" href="/en/privacy" lang="en">EN</a></nav></div></header>
     <main class="legal-main shell">
-      <div class="legal-hero"><p class="kicker">说清楚数据去向</p><h1>隐私政策</h1><p>生效日期：2026 年 9 月 4 日。我们用尽量直白的语言说明 snapTrans 在什么时候处理哪些数据。</p></div>
+      <div class="legal-hero"><p class="kicker">说清楚数据去向</p><h1>隐私政策</h1><p>更新于 2026 年 12 月 16 日。我们用尽量直白的语言说明 snapTrans 在什么时候处理哪些数据。</p></div>
       <article class="legal-content">
         <h2>概要</h2>
-        <p>snapTrans 不要求注册账户，不包含广告或遥测。截图像素和 OCR 过程保留在你的设备上；只有当你主动请求翻译或其他 AI 文字处理时，相关文字才会发送给你配置的第三方模型服务。</p>
+        <p>snapTrans 不要求注册账户，不包含广告或遥测。默认由本机 OCR 识别截图，翻译时只向你配置的模型服务发送相关文字。支持“直接看图”的版本还可以发送选区图片。</p>
         <h2>应用处理的数据</h2>
         <h3>截图与 OCR</h3>
         <p>屏幕截图由 Windows 本地捕获，文字识别由本机的 RapidOCR 完成。snapTrans 不会把截图像素、标注图片或桌面内容上传到我们的服务器。</p>
-        <h3>翻译与 AI 文字功能</h3>
-        <p>当你主动使用翻译、解释、摘要、梗解释或生成学习笔记时，snapTrans 会把对应文字发送到你在设置中配置的 OpenAI-compatible API 地址。该服务商会按照它自己的隐私政策处理请求。请不要对不受信任的服务配置 API 地址。</p>
+        <p>首次选择“泰语 + 英文”或“自动 · 中文、英文、泰语”并保存时，应用会从 ModelScope 下载识别模型和字典并在本机校验。下载过程无需发送截图、识别文字或 API Key。</p>
+        <h3>翻译与回复</h3>
+        <p>选词翻译只发送选中的文字。本地 OCR 模式会发送相关文字。使用“直接看图”翻译或生成回复时，框选区域会作为图片发送，回复还可能包含你输入的说明。重新翻译时可单独切换模式。解释、摘要等文字操作会发送相关文字。请求由你配置的 API 或授权的 Codex 服务处理，适用相应服务商的隐私政策。测试连接只发送内置测试文字或纯色图片。</p>
         <h3>API Key 与设置</h3>
         <p>API Key 和应用设置保存在当前 Windows 用户的本地配置目录。Windows 版本使用 DPAPI 加密 API Key。我们无法读取或恢复你的密钥。</p>
         <h3>本地历史与日志</h3>

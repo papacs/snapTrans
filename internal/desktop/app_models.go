@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"snaptrans/internal/codex"
@@ -21,6 +22,15 @@ func translationOptions(cfg config.Config) translator.Options {
 		CodexReasoningEffort: cfg.CodexReasoningEffort,
 		APIKey:               cfg.APIKey, BaseURL: cfg.BaseURL, Model: model,
 		SystemPrompt: cfg.SystemPrompt, Glossary: cfg.Glossary}
+}
+
+// A forced refresh and user instructions always take precedence over the
+// built-in exact-match dictionary, including on a cached OCR result.
+func localLabelTranslation(ctx context.Context, cfg config.Config, text string, direction translator.Direction) (string, bool) {
+	if translator.IsFreshTranslation(ctx) || strings.TrimSpace(cfg.SystemPrompt) != "" || strings.TrimSpace(cfg.Glossary) != "" {
+		return "", false
+	}
+	return translator.TryFastTranslation(text, direction)
 }
 
 func translationTaskOptions(cfg config.Config) translator.Options {

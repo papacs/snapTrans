@@ -3,6 +3,7 @@
 package history
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,9 +28,10 @@ type Entry struct {
 }
 
 type Store struct {
-	path string
-	max  int
-	mu   sync.Mutex
+	path          string
+	max           int
+	mu            sync.Mutex
+	backupChecked bool
 }
 
 func NewStore(path string, maxEntries int) *Store {
@@ -99,7 +101,7 @@ func (s *Store) Clear() error {
 
 func (s *Store) loadLocked() ([]Entry, error) {
 	var entries []Entry
-	_, err := jsonfile.ReadValidated(s.path, func(raw []byte) error {
+	raw, err := jsonfile.ReadExistingValidated(s.path, func(raw []byte) error {
 		var decoded []Entry
 		if err := json.Unmarshal(raw, &decoded); err != nil {
 			return err
@@ -123,16 +125,54 @@ func (s *Store) loadLocked() ([]Entry, error) {
 		return nil, err
 	}
 
+	// Older releases edit only the primary file on ClearRecent or
+	// DeleteSaved. Refresh an existing recovery copy once on reopen, before
+	// subsequent corruption could bring deleted records back.
+	if !s.backupChecked {
+		backup, readErr := os.ReadFile(s.path + ".bak")
+		if readErr == nil && !bytes.Equal(raw, backup) && hasRemovedEntries(backup, entries) {
+			if err := jsonfile.Replace(s.path+".bak", raw); err != nil {
+				return nil, err
+			}
+		}
+		s.backupChecked = readErr == nil || errors.Is(readErr, os.ErrNotExist)
+	}
 	if entries == nil {
 		entries = []Entry{}
 	}
 	return entries, nil
 }
 
+// A normal backup is a subset of the current history. Avoid rewriting it
+// just because new records have been added since that snapshot.
+func hasRemovedEntries(backup []byte, live []Entry) bool {
+	var previous []struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(backup, &previous) != nil {
+		return false
+	}
+	kept := make(map[string]struct{}, len(live))
+	for _, entry := range live {
+		kept[entry.ID] = struct{}{}
+	}
+	for _, entry := range previous {
+		if _, ok := kept[entry.ID]; !ok {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Store) saveLocked(entries []Entry) error {
 	raw, err := json.MarshalIndent(entries, "", "  ")
 	if err != nil {
 		return err
+	}
+	// The first write after an older version removed the primary must
+	// supersede any detached backup too.
+	if _, err := os.Stat(s.path); errors.Is(err, os.ErrNotExist) {
+		return jsonfile.Reset(s.path, raw)
 	}
 	return jsonfile.Write(s.path, raw)
 }

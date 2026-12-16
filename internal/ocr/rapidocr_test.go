@@ -3,6 +3,7 @@ package ocr
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -137,6 +138,20 @@ func TestExtractResultFromJSONPrefersLeafBlocksOverAggregateContainerText(t *tes
 	require.Equal(t, "results are logged to a Google Sheet.", result.Blocks[1].Text)
 }
 
+func BenchmarkDenseDedupe(b *testing.B) {
+	blocks := make([]Block, 300)
+	for i := range blocks {
+		blocks[i] = Block{Text: fmt.Sprintf("Translation item %d", i), X: 0.2, Y: float64(i) / 300, Width: 0.4, Height: 0.003}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if len(dedupeBlocks(blocks)) != len(blocks) {
+			b.Fatal("lost distinct text")
+		}
+	}
+}
+
 func TestExtractResultFromJSONDropsDuplicateSiblingBlocks(t *testing.T) {
 	raw := []byte(`{"code":100,"data":[
 		{"box":[[20,10],[180,10],[180,30],[20,30]],"score":0.99,"text":"Each day, the pipeline"},
@@ -149,6 +164,28 @@ func TestExtractResultFromJSONDropsDuplicateSiblingBlocks(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "Each day, the pipeline\nI wanted the ability to audit the process.", result.Text)
 	require.Len(t, result.Blocks, 2)
+}
+
+func TestPortableUpgradePrefersMatchingBundleAndPreservesCustomPaths(t *testing.T) {
+	base := t.TempDir()
+	oldDir, newDir := filepath.Join(base, "old version"), filepath.Join(base, "新版")
+	app := filepath.Join(newDir, "snapTrans.exe")
+	const bundle = "RapidOCR-json_v0.2.0"
+	for _, root := range []string{oldDir, newDir} {
+		dir := filepath.Join(root, bundle)
+		require.NoError(t, os.MkdirAll(dir, 0700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "RapidOCR-json.exe"), []byte("fixture"), 0600))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "custom.exe"), []byte("fixture"), 0600))
+	}
+	for _, tc := range []struct{ path, want string }{
+		{"./" + bundle, filepath.Join(newDir, bundle, "RapidOCR-json.exe")},
+		{filepath.Join(oldDir, bundle), filepath.Join(oldDir, bundle, "RapidOCR-json.exe")},
+		{"custom.exe", filepath.Join(oldDir, "custom.exe")},
+	} {
+		got, err := ResolveExecutablePath(tc.path, oldDir, app)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, got)
+	}
 }
 
 func TestResolveExecutablePathFindsRelativePathFromWorkingDirectory(t *testing.T) {

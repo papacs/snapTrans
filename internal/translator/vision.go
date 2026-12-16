@@ -64,7 +64,7 @@ func (d *OpenAICompatible) TranslateImage(ctx context.Context, dataURL string, d
 		return err
 	}
 	key := translationMemoKey(d.options, "image", dataURL, direction)
-	if cached, ok := recentTranslations.get(key, time.Now()); ok {
+	if cached, ok := cachedTranslation(ctx, key); ok {
 		slog.Info("Translation cache hit", "mode", "image")
 		if cached.direction != DirectionAuto {
 			onDirection(cached.direction)
@@ -113,7 +113,7 @@ func (d *OpenAICompatible) TranslateImage(ctx context.Context, dataURL string, d
 		}
 		prefix.WriteString(token)
 		text := strings.TrimLeft(prefix.String(), "\ufeff\r\n")
-		if strings.Contains(text, "\n") || len(text) > 64 {
+		if strings.Contains(text, "\n") || len(text) > 64 || !possibleVisionHeader(text) {
 			flushPrefix()
 		}
 	}
@@ -135,4 +135,11 @@ func (d *OpenAICompatible) TranslateImage(ctx context.Context, dataURL string, d
 		recentTranslations.put(key, complete.String(), resolvedDirection, time.Now())
 	}
 	return nil
+}
+
+// Some providers omit the direction header. Release the first real words
+// immediately, while still buffering a header split across multiple deltas.
+func possibleVisionHeader(text string) bool {
+	text = strings.TrimSpace(text)
+	return strings.HasPrefix("[[to-zh]]", text) || strings.HasPrefix("[[to-en]]", text) || strings.HasPrefix("[[to-th]]", text)
 }

@@ -18,6 +18,16 @@ func Read(path string) ([]byte, error) {
 // ReadValidated also rejects values that parse as JSON but do not match the
 // caller's schema. The validator runs before either copy is restored.
 func ReadValidated(path string, validate func([]byte) error) ([]byte, error) {
+	return readValidated(path, validate, true)
+}
+
+// ReadExistingValidated recovers damage, but treats a missing primary as a
+// deletion. An invalid orphan backup is still reported for quarantine.
+func ReadExistingValidated(path string, validate func([]byte) error) ([]byte, error) {
+	return readValidated(path, validate, false)
+}
+
+func readValidated(path string, validate func([]byte) error, restoreMissing bool) ([]byte, error) {
 	raw, err := readValid(path, validate)
 	if err == nil || (!errors.Is(err, ErrCorrupt) && !errors.Is(err, os.ErrNotExist)) {
 		return raw, err
@@ -27,6 +37,9 @@ func ReadValidated(path string, validate func([]byte) error) ([]byte, error) {
 		if !errors.Is(backupErr, os.ErrNotExist) && (!errors.Is(backupErr, ErrCorrupt) || errors.Is(err, os.ErrNotExist)) {
 			return nil, backupErr
 		}
+		return nil, err
+	}
+	if !restoreMissing && errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	if err := replace(path, backup); err != nil {
@@ -71,6 +84,14 @@ func Reset(path string, raw []byte) error {
 	}
 	if err := replace(path+".bak", raw); err != nil {
 		return err
+	}
+	return replace(path, raw)
+}
+
+// Replace updates just one copy without rotating it into another backup.
+func Replace(path string, raw []byte) error {
+	if !json.Valid(raw) {
+		return ErrCorrupt
 	}
 	return replace(path, raw)
 }

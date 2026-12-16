@@ -48,13 +48,14 @@ import {
   type Annotation,
   type AnnotationTool
 } from "../utils/annotations";
-import { mapCssRectToImageRect, type Point, type Rect } from "../utils/selection";
+import type { Point, Rect } from "../utils/selection";
 import { encodeTemporaryPNG, releaseCanvas } from "../utils/canvas";
 
 const props = defineProps<{
   sourceCanvas: HTMLCanvasElement;
   capture: CapturePayload;
   rect: Rect;
+  imageRect: Rect;
   busy?: boolean;
   features?: FeatureFlags;
   locale?: string;
@@ -70,11 +71,10 @@ const featureFlags = computed(() => normalizeFeatures(props.features));
 const toolsOpen = ref(false);
 const toolsImage = ref("");
 const hasTools = computed(() => Object.entries(featureFlags.value).some(([key,value]) => value && !["textExtraction","tableExtraction","historyTools"].includes(key)));
-const toolsOrigin = computed(() => {
- const bounds=props.sourceCanvas.getBoundingClientRect();
- const rect=mapCssRectToImageRect(props.rect,{width:bounds.width,height:bounds.height},{width:props.sourceCanvas.width,height:props.sourceCanvas.height},props.capture.displays);
- return {x:(props.capture.originX??0)+rect.x,y:(props.capture.originY??0)+rect.y};
-});
+const toolsOrigin = computed(() => ({
+  x: (props.capture.originX ?? 0) + props.imageRect.x,
+  y: (props.capture.originY ?? 0) + props.imageRect.y
+}));
 function openTools(){commitText();toolsImage.value=exportDataUrl();toolsOpen.value=Boolean(toolsImage.value);}
 function applyRedaction(rects:Rect[]){annotations.value.push({tool:"redact",rects});redraw();toolsOpen.value=false;}
 const originalExtractedText = ref("");
@@ -308,13 +308,7 @@ function prepareCanvas(): void {
   if (!editor) {
     return;
   }
-  const sourceBounds = props.sourceCanvas.getBoundingClientRect();
-  const imageRect = mapCssRectToImageRect(
-    props.rect,
-    { width: sourceBounds.width, height: sourceBounds.height },
-    { width: props.sourceCanvas.width, height: props.sourceCanvas.height },
-    props.capture.displays
-  );
+  const imageRect = props.imageRect;
 
   editor.width = Math.max(1, imageRect.width);
   editor.height = Math.max(1, imageRect.height);
@@ -425,19 +419,13 @@ async function captureDownwardScroll(): Promise<void> {
     return;
   }
   const sequence = ++scrollSequence;
-  const sourceBounds = props.sourceCanvas.getBoundingClientRect();
-  const imageRect = mapCssRectToImageRect(
-    props.rect,
-    { width: sourceBounds.width, height: sourceBounds.height },
-    { width: props.sourceCanvas.width, height: props.sourceCanvas.height },
-    props.capture.displays
-  );
-  const regionX = Math.round((props.capture.originX ?? 0) + imageRect.x);
-  const regionY = Math.round((props.capture.originY ?? 0) + imageRect.y);
+  const imageRect = props.imageRect;
+  const { x: regionX, y: regionY } = toolsOrigin.value;
 
   startingScroll.value = true;
   pendingScrollCommand = null;
   const captureRegion: ScrollCaptureRegion = {
+    ...(props.capture.captureId !== undefined && { captureId: props.capture.captureId }),
     x: regionX,
     y: regionY,
     width: imageRect.width,
@@ -467,7 +455,7 @@ async function captureDownwardScroll(): Promise<void> {
     scrollNotice.value = error instanceof Error ? error.message : "滚动截图失败";
     if (!disposed) {
       await nextTick();
-      if (!disposed && sequence === scrollSequence) await showCaptureWindow();
+      if (!disposed && sequence === scrollSequence) await showCaptureWindow(props.capture.captureId);
     }
   } finally {
     if (sequence === scrollSequence) startingScroll.value = false;
@@ -558,7 +546,7 @@ async function finishManualScrollingCapture(): Promise<void> {
     scrollNotice.value = error instanceof Error ? error.message : "滚动截图失败";
     if (!disposed) {
       await nextTick();
-      if (!disposed && sequence === scrollSequence) await showCaptureWindow();
+      if (!disposed && sequence === scrollSequence) await showCaptureWindow(props.capture.captureId);
     }
   } finally {
     if (sequence === scrollSequence) finishingScroll.value = false;
@@ -951,13 +939,13 @@ function clamp(value: number, min: number, max: number): number {
 
   <section v-else class="absolute inset-0 z-30 select-none" data-testid="screenshot-editor" :inert="busy" :aria-busy="Boolean(busy)" @contextmenu.prevent="emit('cancel')">
     <div
-      class="absolute overflow-hidden border-2 border-emerald-400 shadow-[0_0_0_9999px_rgba(2,6,23,0.42),0_0_0_1px_rgba(255,255,255,0.95)]"
+      class="absolute overflow-hidden ring-2 ring-emerald-400 shadow-[0_0_0_9999px_rgba(2,6,23,0.42),0_0_0_1px_rgba(255,255,255,0.95)]"
       :style="editorStyle"
       data-testid="screenshot-viewport"
     >
       <canvas
         ref="editorCanvasRef"
-        class="block h-auto w-full cursor-crosshair bg-transparent"
+        class="block h-full w-full cursor-crosshair bg-transparent"
         :class="startingScroll ? 'pointer-events-none' : ''"
         @mousedown="onMouseDown"
       />

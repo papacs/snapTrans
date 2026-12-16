@@ -1,0 +1,43 @@
+snapTrans  |  Windows x64
+
+首次使用
+1. 将整个 ZIP 解压到独立文件夹，保留 RapidOCR-json_v0.2.0 目录。
+2. 双击 Check-install.cmd 校验随包 OCR 程序及默认中英文模型。检查不联网。
+3. 双击 snapTrans.exe，右击系统托盘图标，打开“设置”，选择 AI 服务并保存。
+4. 按 Alt+Q 框选要翻译的文字，松开鼠标立即翻译。按 Esc 退出。
+   Alt+W 截图，Alt+R 截图回复。自定义快捷键请以设置页为准。
+
+节省内存
+在“设置 → 截图与 OCR”开启“低内存模式”，保存后从托盘退出并重新打开。
+如果拖动选区变慢，可关闭此选项并重启。默认关闭。
+
+升级与回退
+· 将新版解压到新文件夹。请先在托盘中退出旧版，再打开新版。
+· 同一 Windows 账户下沿用已保存的设置和历史，保留旧版文件夹即可回退。
+· 回退前可退出程序并备份 %APPDATA%\snapTrans。v0.2.1 会记录翻译历史。
+· 在旧版保存设置后，重新升级时请核对模型接入方式、目标语言和 OCR 空闲时间。
+· 如果启用了开机自启，在新版设置中确认开关并保存，更新启动路径。
+· 自定义 OCR 绝对路径不会自动更改。切回随包引擎时填 ./RapidOCR-json_v0.2.0 。
+· 本地 OCR 模式向所选服务发送识别文字。直接看图模式会发送选区图片。
+
+Getting started
+1. Extract the complete ZIP into a separate folder. Keep the RapidOCR folder.
+2. Run Check-install.cmd to verify the bundled engine and default models offline.
+3. Open snapTrans.exe. Right-click its tray icon, open Settings, choose your
+   AI service and save. Press Alt+Q and drag to translate on release.
+   Esc dismisses the overlay. Alt+W captures an image and Alt+R drafts a reply.
+
+To save memory, enable Low memory mode under Capture & OCR. Save, quit
+from the tray and reopen the app. If dragging feels slower, disable it and
+restart. The option is off by default.
+
+Upgrades
+Keep the previous folder. Quit the previous version from the tray before
+starting another copy. Saved settings and history follow your Windows account.
+Before rolling back, quit the app and back up %APPDATA%\snapTrans. Version
+0.2.1 records translation history. If you save settings in the old version,
+recheck the provider, target language and OCR idle timeout after upgrading.
+If Start with Windows is enabled, save Settings in the new version to update
+the startup path. Custom OCR paths are preserved.
+Local OCR sends recognized text to the selected service. Direct image mode
+sends the selected image.

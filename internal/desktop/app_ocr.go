@@ -2,13 +2,12 @@ package desktop
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
+	"strings"
+	"time"
+
 	"snaptrans/internal/config"
 	"snaptrans/internal/ocr"
-	"strings"
-	"sync"
-	"time"
 )
 
 type ocrWorkerSettings struct {
@@ -24,25 +23,28 @@ func workerSettings(cfg config.Config) ocrWorkerSettings {
 // Only a user-initiated settings save may fetch models. Never hold the
 // configuration lock or change OS settings during a download.
 func (a *App) prepareOCR(cfg config.Config) error {
-	if cfg.OCRLanguage != "th" {
+	if cfg.OCRLanguage != "th" && cfg.OCRLanguage != "auto" {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(a.lifetimeContext(), 60*time.Second)
 	defer cancel()
-	return ocr.PrepareThaiOCR(ctx, cfg.WithDefaults().RapidOCRPath)
+	return ocr.PrepareThaiOCR(ctx, cfg.WithDefaults().RapidOCRPath, cfg.OCRLanguage)
 }
 
 func (a *App) syncOCRWorker(cfg config.Config) {
+	a.ocrCache.setHistoryRecording(cfg.RecordHistory)
 	a.mu.Lock()
 	previous := a.ocrWorker
 	settings := workerSettings(cfg)
 	if cfg.PersistentOCR && previous != nil && a.ocrWorkerConfig == settings {
 		a.mu.Unlock()
+		previous.SetIdleTimeout(time.Duration(cfg.OCRIdleMinutes) * time.Minute)
 		return
 	}
 	var next *ocr.Worker
 	if cfg.PersistentOCR {
 		next = ocr.NewWorkerForLanguage(cfg.RapidOCRPath, time.Duration(cfg.RapidOCRTimeoutSeconds)*time.Second, cfg.OCRLanguage)
+		next.SetIdleTimeout(time.Duration(cfg.OCRIdleMinutes) * time.Minute)
 	}
 	a.ocrWorker, a.ocrWorkerConfig = next, settings
 	a.mu.Unlock()
@@ -50,8 +52,23 @@ func (a *App) syncOCRWorker(cfg config.Config) {
 	if previous != nil {
 		previous.Close()
 	}
-	if next != nil {
+	if next != nil && !cfg.DirectImageInput {
 		go a.warmOCRWorker(next)
+	}
+}
+
+// Start on capture, while the user is drawing the selection. Text selection,
+// screenshot editing and direct vision don't need an eager OCR process.
+func (a *App) warmCaptureOCR(mode string, epoch uint64) {
+	if mode != "translate" && mode != "reply" {
+		return
+	}
+	a.mu.Lock()
+	worker := a.ocrWorker
+	needed := !a.shuttingDown && a.captureEpoch == epoch && a.cfg.PersistentOCR && !a.cfg.DirectImageInput
+	a.mu.Unlock()
+	if worker != nil && needed {
+		go a.warmOCRWorker(worker)
 	}
 }
 
@@ -93,67 +110,27 @@ func ocrErrorClass(err error) string {
 	return "error"
 }
 
-// Keep only the most recent successful result across captures. The image hash
-// and OCR settings must match exactly; never retain screenshot bytes.
-type ocrCacheKey struct {
-	image    [32]byte
-	settings ocrWorkerSettings
-}
-type ocrResultCache struct {
-	mu     sync.Mutex
-	key    ocrCacheKey
-	result ocr.Result
-	valid  bool
-	epoch  uint64
-}
-
-func (c *ocrResultCache) Clear() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.valid = false
-	c.result = ocr.Result{}
-	c.epoch++
-}
-func (c *ocrResultCache) Run(ctx context.Context, cfg config.Config, data string, extract func() (ocr.Result, error)) (ocr.Result, error) {
-	if err := ctx.Err(); err != nil {
-		return ocr.Result{}, err
-	}
-	key := ocrCacheKey{sha256.Sum256([]byte(data)), workerSettings(cfg)}
-	c.mu.Lock()
-	epoch := c.epoch
-	if c.valid && c.key == key {
-		result := c.result
-		result.Blocks = append([]ocr.Block(nil), result.Blocks...)
-		c.mu.Unlock()
-		return result, nil
-	}
-	c.mu.Unlock()
-	result, err := extract()
-	if err != nil {
-		return result, err
-	}
-	if err := ctx.Err(); err != nil {
-		return ocr.Result{}, err
-	}
-	if result.Text != "" {
-		c.mu.Lock()
-		if c.epoch == epoch {
-			c.key, c.result, c.valid = key, result, true
-			c.result.Blocks = append([]ocr.Block(nil), result.Blocks...)
-		}
-		c.mu.Unlock()
-	}
-	return result, nil
-}
-
 func (a *App) runOCR(ctx context.Context, cfg config.Config, data string) (ocr.Result, error) {
-	// One timeout covers worker startup, recognition, and any one-shot fallback.
+	if err := ctx.Err(); err != nil {
+		return ocr.Result{}, err
+	}
+	return a.recognize(ctx, cfg, dataURLCacheKey(cfg, data), func(context.Context) (ocr.ImageInput, error) {
+		return ocr.ImageFromDataURL(data), nil
+	})
+}
+
+func (a *App) recognize(ctx context.Context, cfg config.Config, key ocrCacheKey, prepare func(context.Context) (ocr.ImageInput, error)) (ocr.Result, error) {
+	// One timeout covers image encoding, startup, recognition, and any fallback.
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.RapidOCRTimeoutSeconds)*time.Second)
 	defer cancel()
 	startedAt := time.Now()
 	mode, fallbackReason := "cache", "none"
 	var persistentElapsed, oneShotElapsed time.Duration
-	result, err := a.ocrCache.Run(ctx, cfg, data, func() (ocr.Result, error) {
+	result, err := a.ocrCache.Run(ctx, key, func() (ocr.Result, error) {
+		input, err := prepare(ctx)
+		if err != nil {
+			return ocr.Result{}, err
+		}
 		a.mu.Lock()
 		worker := a.ocrWorker
 		if !cfg.PersistentOCR || a.ocrWorkerConfig != workerSettings(cfg) {
@@ -163,8 +140,12 @@ func (a *App) runOCR(ctx context.Context, cfg config.Config, data string) (ocr.R
 		if worker != nil {
 			mode = "persistent"
 			persistentStarted := time.Now()
-			result, err := worker.Run(ctx, data)
+			result, retried, err := worker.RunWithRecovery(ctx, input)
 			persistentElapsed = time.Since(persistentStarted)
+			if retried {
+				mode, fallbackReason = "persistent-retry", "transport"
+				return result, err
+			}
 			if err == nil {
 				return result, nil
 			}
@@ -177,7 +158,7 @@ func (a *App) runOCR(ctx context.Context, cfg config.Config, data string) (ocr.R
 		oneShotStarted := time.Now()
 		fallback := ocr.NewRapidOCR(cfg.RapidOCRPath, time.Duration(cfg.RapidOCRTimeoutSeconds)*time.Second)
 		fallback.Language = cfg.OCRLanguage
-		result, err := fallback.ExtractResult(ctx, data)
+		result, err := fallback.ExtractImage(ctx, input)
 		oneShotElapsed = time.Since(oneShotStarted)
 		return result, err
 	})

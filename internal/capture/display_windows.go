@@ -7,6 +7,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/lxn/win"
 	"golang.org/x/sys/windows"
 )
 
@@ -17,6 +18,7 @@ var (
 	procEnumDisplayMonitors = user32.NewProc("EnumDisplayMonitors")
 	procGetCursorPos        = user32.NewProc("GetCursorPos")
 	procGetDpiForMonitor    = shcore.NewProc("GetDpiForMonitor")
+	monitorCallback         = syscall.NewCallback(collectMonitor)
 )
 
 const mdtEffectiveDpi = 0
@@ -73,15 +75,49 @@ func physicalMonitors() ([]physicalMonitor, error) {
 	return result, nil
 }
 
+// DesktopDisplay describes physical pixels, including negative virtual desktop
+// origins. Work excludes reserved space such as taskbars.
+type DesktopDisplay struct {
+	Bounds, Work image.Rectangle
+	Scale        float64
+}
+
+// DesktopDisplays reads geometry only. No screen capture or encoding is needed.
+func DesktopDisplays() ([]DesktopDisplay, error) {
+	entries, err := enumerateMonitors()
+	if err != nil {
+		return nil, err
+	}
+	displays := make([]DesktopDisplay, 0, len(entries))
+	for _, entry := range entries {
+		info := win.MONITORINFO{CbSize: uint32(unsafe.Sizeof(win.MONITORINFO{}))}
+		if !win.GetMonitorInfo(win.HMONITOR(entry.handle), &info) {
+			continue // A display can disappear between enumeration and this call.
+		}
+		r, w := info.RcMonitor, info.RcWork
+		bounds := image.Rect(int(r.Left), int(r.Top), int(r.Right), int(r.Bottom))
+		work := image.Rect(int(w.Left), int(w.Top), int(w.Right), int(w.Bottom)).Intersect(bounds)
+		if !work.Empty() {
+			displays = append(displays, DesktopDisplay{Bounds: bounds, Work: work, Scale: dpiScaleForMonitor(entry.handle)})
+		}
+	}
+	if len(displays) == 0 {
+		return nil, syscall.Errno(windows.ERROR_DEVICE_NOT_AVAILABLE)
+	}
+	return displays, nil
+}
+
+// Windows callbacks registered with NewCallback live for the entire process.
+// EnumDisplayMonitors is synchronous. Pass each caller's destination through
+// LPARAM so concurrent captures can share one callback without sharing results.
+func collectMonitor(monitor syscall.Handle, _ syscall.Handle, rect *winRect, entries *[]monitorEntry) uintptr {
+	*entries = append(*entries, monitorEntry{handle: monitor, rect: *rect})
+	return 1
+}
+
 func enumerateMonitors() ([]monitorEntry, error) {
 	var monitors []monitorEntry
-	callback := syscall.NewCallback(func(hmonitor syscall.Handle, _ syscall.Handle, lprc unsafe.Pointer, _ uintptr) uintptr {
-		rect := *(*winRect)(lprc)
-		monitors = append(monitors, monitorEntry{handle: hmonitor, rect: rect})
-		return 1
-	})
-
-	ret, _, _ := procEnumDisplayMonitors.Call(0, 0, callback, 0)
+	ret, _, _ := procEnumDisplayMonitors.Call(0, 0, monitorCallback, uintptr(unsafe.Pointer(&monitors)))
 	if ret == 0 {
 		return nil, syscall.Errno(windows.ERROR_ACCESS_DENIED)
 	}
@@ -94,6 +130,9 @@ func enumerateMonitors() ([]monitorEntry, error) {
 // dpiScaleForMonitor returns the effective DPI scale (physical pixels per
 // logical 96-DPI pixel) of the given monitor, falling back to 1.0.
 func dpiScaleForMonitor(hmonitor syscall.Handle) float64 {
+	if procGetDpiForMonitor.Find() != nil {
+		return 1
+	}
 	var dpiX uint32
 	var dpiY uint32
 	ret, _, _ := procGetDpiForMonitor.Call(uintptr(hmonitor), mdtEffectiveDpi, uintptr(unsafe.Pointer(&dpiX)), uintptr(unsafe.Pointer(&dpiY)))

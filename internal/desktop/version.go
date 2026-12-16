@@ -5,6 +5,8 @@ import (
 	"runtime/debug"
 	"strings"
 	"time"
+
+	"snaptrans/internal/version"
 )
 
 // Release builds inject a timestamp and source digest with -ldflags -X.
@@ -18,7 +20,7 @@ func buildVersion() string {
 			executableTime = file.ModTime()
 		}
 	}
-	return versionWithBuild(appVersion, buildID, info, executableTime)
+	return versionWithBuild(version.Number, buildID, info, executableTime)
 }
 
 func versionWithBuild(version, id string, info *debug.BuildInfo, executableTime time.Time) string {

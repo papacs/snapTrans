@@ -136,7 +136,8 @@ func TestWorkerOwnTimeoutPreservesDeadlineIdentity(t *testing.T) {
 	defer worker.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_, err := worker.Run(ctx, "aW1hZ2U=")
+	_, retried, err := worker.RunWithRecovery(ctx, ImageFromDataURL("aW1hZ2U="))
+	require.False(t, retried)
 	require.ErrorIs(t, err, context.DeadlineExceeded, "a worker timeout must not trigger another expensive fallback")
 	require.NoError(t, ctx.Err(), "the worker's deadline must be distinguishable from the outer deadline")
 }

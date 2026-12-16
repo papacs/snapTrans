@@ -41,12 +41,19 @@ export interface SettingsMessages {
   startWithWindowsDescription: string;
   keepOCRReady: string;
   keepOCRReadyDescription: string;
+  ocrIdle: string;
+  ocrAlwaysReady: string;
+  ocrIdleHelp: string;
+  lowMemoryMode: string;
+  lowMemoryHelp: string;
   translation: string;
   translationDescription: string;
   targetLanguage: string;
   ocrLanguage: string;
   ocrDefault: string;
   ocrThai: string;
+  ocrAuto: string;
+  ocrAutoHelp: string;
   ocrLanguageHelp: string;
   ocrDownload: string;
   detectDirection: string;
@@ -122,15 +129,22 @@ const english: SettingsMessages = {
   rapidOCRPath: "RapidOCR path",
   rapidOCRPathHelp: "Folder or full path to rapidocr_json.exe.",
   startWithWindows: "Start with Windows",
-  startWithWindowsDescription: "Keep snapTrans available from sign-in.",
+  startWithWindowsDescription: "Save to start this copy at sign-in.",
   keepOCRReady: "Keep OCR ready",
-  keepOCRReadyDescription: "Faster first recognition with a small memory cost.",
+  keepOCRReadyDescription: "Reuse the local engine between captures.",
+  ocrIdle: "Release OCR memory after",
+  ocrAlwaysReady: "Never release",
+  lowMemoryMode: "Low memory mode",
+  lowMemoryHelp: "Use software rendering to reduce memory use. Dragging may be less smooth. Save, quit from the tray and reopen to apply.",
+  ocrIdleHelp: "OCR restarts when you begin a new selection. The first recognition may take a little longer.",
   translation: "Translation",
   translationDescription: "Tune automatic behavior and terminology.",
   targetLanguage: "Translate to",
   ocrLanguage: "Local OCR language",
   ocrDefault: "Default (Chinese + English)",
   ocrThai: "Thai + English",
+  ocrAuto: "Auto · Chinese, English and Thai",
+  ocrAutoHelp: "Runs two local OCR engines and selects text by line. Uses more CPU and memory. The first save downloads the Thai pack from ModelScope (7.6 MiB).",
   ocrLanguageHelp: "Direct image and selected text skip local OCR.",
   ocrDownload: "First save downloads the Thai model from ModelScope (7.6 MiB). Requires bundled RapidOCR. Direct image skips OCR.",
   detectDirection: "Automatic",
@@ -200,15 +214,22 @@ const chinese: SettingsMessages = {
   rapidOCRPath: "RapidOCR \u8def\u5f84",
   rapidOCRPathHelp: "\u53ef\u586b\u5199\u6587\u4ef6\u5939\u6216 rapidocr_json.exe \u5b8c\u6574\u8def\u5f84\u3002",
   startWithWindows: "\u5f00\u673a\u81ea\u542f",
-  startWithWindowsDescription: "\u767b\u5f55 Windows \u540e\u81ea\u52a8\u5728\u6258\u76d8\u8fd0\u884c\u3002",
+  startWithWindowsDescription: "保存后，登录 Windows 时启动当前版本。",
   keepOCRReady: "\u4fdd\u6301 OCR \u9884\u70ed",
-  keepOCRReadyDescription: "\u5360\u7528\u5c11\u91cf\u5185\u5b58\uff0c\u6362\u53d6\u66f4\u5feb\u7684\u9996\u6b21\u8bc6\u522b\u3002",
+  keepOCRReadyDescription: "连续截图时复用本地识别引擎。",
+  ocrIdle: "空闲多久后释放 OCR 内存",
+  ocrAlwaysReady: "始终保留",
+  lowMemoryMode: "低内存模式",
+  lowMemoryHelp: "使用软件渲染，减少截图时的内存占用。拖动可能略有延迟。保存后从托盘退出并重新打开生效。",
+  ocrIdleHelp: "下次框选翻译时自动唤醒引擎，首次识别可能稍慢。",
   translation: "\u7ffb\u8bd1",
   translationDescription: "\u8c03\u6574\u81ea\u52a8\u7ffb\u8bd1\u884c\u4e3a\u548c\u4e13\u7528\u672f\u8bed\u3002",
   targetLanguage: "翻译目标语言",
   ocrLanguage: "本地 OCR 识别语言",
   ocrDefault: "默认（中文 + 英文）",
   ocrThai: "泰语 + 英文",
+  ocrAuto: "自动 · 中文、英文、泰语",
+  ocrAutoHelp: "两个本地模型并行识别，按行选取结果。会占用更多 CPU 和内存。首次保存将从 ModelScope 下载约 7.6 MiB 的泰语包。",
   ocrLanguageHelp: "直接看图和选词翻译会跳过本地 OCR。",
   ocrDownload: "首次保存将从 ModelScope 下载泰语模型（约 7.6 MiB），需使用随包 RapidOCR。直接看图无需下载。",
   detectDirection: "自动识别",

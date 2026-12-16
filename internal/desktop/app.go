@@ -102,10 +102,10 @@ type App struct {
 	shuttingDown        bool
 	trayOnce            sync.Once
 
-	captureOriginX   int
-	captureOriginY   int
+	captureDisplay   captureDisplay
 	captureInFlight  bool
 	captureEpoch     uint64
+	editorCaptureID  uint64
 	captureCtx       context.Context
 	captureCancel    context.CancelFunc
 	captureMode      string
@@ -115,8 +115,7 @@ type App struct {
 	frontendReady    bool
 	settingsPending  bool
 	capturePrepared  bool
-	preparedOriginX  int
-	preparedOriginY  int
+	preparedDisplay  captureDisplay
 	captureStartedAt time.Time
 	captureEmittedAt time.Time
 	captureAssets    *captureAssets
@@ -133,30 +132,24 @@ func NewApp(trayIcon []byte) *App {
 	return &App{captureAssets: newCaptureAssets(), trayIcon: trayIcon, lifetimeCtx: ctx, lifetimeStop: cancel}
 }
 
-func (a *App) startup(ctx context.Context) {
+func (a *App) startup(ctx context.Context, loadErr error) {
 	a.ctx = ctx
 	selection.DefaultReader()
 
-	store, err := config.NewStore("snapTrans")
-	if err != nil {
-		a.emitError("config", err, 0)
+	store := a.configStore
+	if store == nil {
 		return
 	}
-	a.configStore = store
 	a.historyStore = history.NewStore(filepath.Join(filepath.Dir(store.Path), "history.json"), 50)
 	a.log = logfile.NewLogger(filepath.Join(filepath.Dir(store.Path), "logs", "snaptrans.log"), 0)
 	slog.SetDefault(slog.New(slog.NewTextHandler(a.log, nil)))
-	a.log.Infof("snapTrans started version=%s", buildVersion())
-
-	cfg, err := store.Load()
-	if err != nil {
-		a.emitError("config", err, 0)
-		cfg = config.Default()
+	if loadErr != nil {
+		a.emitError("config", loadErr, 0)
 	}
-
 	a.mu.Lock()
-	a.cfg = cfg
+	cfg := a.cfg
 	a.mu.Unlock()
+	a.log.Infof("snapTrans started version=%s low_memory_mode=%t", buildVersion(), cfg.LowMemoryMode)
 
 	if err := a.registerShortcut(cfg.ShortcutKey); err != nil {
 		a.emitError("config", err, 0)
@@ -354,10 +347,11 @@ func (a *App) TriggerScreenshot() error {
 }
 
 type ScrollCaptureRequest struct {
-	X      int `json:"x"`
-	Y      int `json:"y"`
-	Width  int `json:"width"`
-	Height int `json:"height"`
+	CaptureID uint64 `json:"captureId"`
+	X         int    `json:"x"`
+	Y         int    `json:"y"`
+	Width     int    `json:"width"`
+	Height    int    `json:"height"`
 }
 
 type ScrollCaptureStepResult struct {
@@ -392,6 +386,10 @@ func (a *App) BeginScrollingScreenshot(request ScrollCaptureRequest) (capture.Ma
 	if a.shuttingDown || a.captureInFlight || a.scrollCapture != nil {
 		a.mu.Unlock()
 		return capture.ManualScrollStatus{}, errors.New("another capture is already running")
+	}
+	if !a.scrollRegionCurrentLocked(request) {
+		a.mu.Unlock()
+		return capture.ManualScrollStatus{}, errors.New("screenshot selection expired or outside its display")
 	}
 	a.captureInFlight = true
 	a.captureEpoch++
@@ -635,6 +633,7 @@ func (a *App) beginCapture() (wasVisible bool, epoch uint64, started bool) {
 	a.startCaptureContextLocked()
 	a.selectedText = nil
 	a.frame = nil
+	a.editorCaptureID = 0
 	a.captureInFlight = true
 	// A new capture invalidates every prior image URL. Do not keep up to eight
 	// full-screen encoder buffers alive after their UI has been superseded.
@@ -688,7 +687,15 @@ func (a *App) ShowCaptureWindowForCapture(captureID uint64) bool {
 }
 
 func (a *App) captureWindowCurrentLocked(captureID uint64) bool {
-	return !a.shuttingDown && a.captureEpoch == captureID && a.frame != nil
+	if a.shuttingDown {
+		return false
+	}
+	if a.captureEpoch == captureID && a.frame != nil {
+		return true
+	}
+	// Scroll sessions advance the epoch and release the frame. The original
+	// editor can still be restored after a failed scroll, until superseded.
+	return captureID != 0 && a.editorCaptureID == captureID && !a.captureInFlight && a.scrollCapture == nil
 }
 
 func (a *App) showCaptureWindow(captureID uint64) bool {
@@ -705,8 +712,7 @@ func (a *App) showCaptureWindow(captureID uint64) bool {
 		a.mu.Unlock()
 		return false
 	}
-	originX := a.captureOriginX
-	originY := a.captureOriginY
+	display := a.captureDisplay
 	startedAt := a.captureStartedAt
 	emittedAt := a.captureEmittedAt
 	a.mu.Unlock()
@@ -720,14 +726,14 @@ func (a *App) showCaptureWindow(captureID uint64) bool {
 	}
 	restoreDuration := time.Since(restoreStartedAt)
 	prepareStartedAt := time.Now()
-	prepareNeeded := a.shouldPrepareCaptureWindow(originX, originY)
+	prepareNeeded := a.shouldPrepareCaptureWindow(display)
 	var unfullscreenDuration, moveDuration, fullscreenDuration time.Duration
 	if prepareNeeded {
 		stageStartedAt := time.Now()
 		runtime.WindowUnfullscreen(a.ctx)
 		unfullscreenDuration = time.Since(stageStartedAt)
 		stageStartedAt = time.Now()
-		moveWindowToDisplay(a.ctx, originX, originY)
+		moveWindowToDisplay(a.ctx, display)
 		moveDuration = time.Since(stageStartedAt)
 		stageStartedAt = time.Now()
 		runtime.WindowFullscreen(a.ctx)
@@ -772,15 +778,21 @@ func (a *App) showCaptureWindow(captureID uint64) bool {
 	return true
 }
 
-func (a *App) shouldPrepareCaptureWindow(originX int, originY int) bool {
+// Changing resolution or scaling can leave the monitor origin unchanged.
+// Re-enter fullscreen whenever the frozen frame's display geometry changes.
+type captureDisplay struct {
+	x, y, width, height int
+	scale               float64
+}
+
+func (a *App) shouldPrepareCaptureWindow(display captureDisplay) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.capturePrepared && a.preparedOriginX == originX && a.preparedOriginY == originY {
+	if a.capturePrepared && a.preparedDisplay == display {
 		return false
 	}
 	a.capturePrepared = true
-	a.preparedOriginX = originX
-	a.preparedOriginY = originY
+	a.preparedDisplay = display
 	return true
 }
 
@@ -802,11 +814,14 @@ func (a *App) ProcessImage(base64Crop string, direction string, generation int) 
 
 // TranslateRegionRequest is a selection in captured-frame pixel coordinates.
 type TranslateRegionRequest struct {
-	X         int    `json:"x"`
-	Y         int    `json:"y"`
-	Width     int    `json:"width"`
-	Height    int    `json:"height"`
-	InputMode string `json:"inputMode,omitempty"`
+	CaptureID   uint64 `json:"captureId"`
+	X           int    `json:"x"`
+	Y           int    `json:"y"`
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	InputMode   string `json:"inputMode,omitempty"`
+	OCRLanguage string `json:"ocrLanguage,omitempty"`
+	Refresh     bool   `json:"refresh,omitempty"`
 }
 
 // TranslateRegion runs the OCR and translation workflow directly on the last
@@ -814,8 +829,8 @@ type TranslateRegionRequest struct {
 // the Wails JSON bridge. The frontend still performs the same DPI-aware
 // coordinate mapping, so the cropped input matches the previous pipeline.
 func (a *App) TranslateRegion(region TranslateRegionRequest, direction string, generation int) error {
-	if region.InputMode != "" && region.InputMode != "image" && region.InputMode != "ocr" {
-		return errors.New("invalid translation input mode")
+	if err := region.validateInput(); err != nil {
+		return err
 	}
 	// The frontend treats selections smaller than 8 px as unusable; keep the
 	// same minimum here so tiny-but-valid selections keep working.
@@ -831,43 +846,18 @@ func (a *App) TranslateRegion(region TranslateRegionRequest, direction string, g
 	if frame == nil {
 		return errors.New("no captured frame is available; start a new capture")
 	}
-	if region.InputMode != "" {
-		cfg.DirectImageInput = region.InputMode == "image"
+	if region.CaptureID != epoch {
+		return errors.New("selection expired; capture again")
 	}
-	if cfg.DirectImageInput {
-		a.startVisionRegion(cfg, frame, region, translator.NormalizeDirection(direction), generation, epoch)
-		return nil
+	cfg = region.inputConfig(cfg)
+	if region.bounds(frame).Empty() {
+		return errors.New("selection is outside the captured frame")
 	}
-
-	startedAt := time.Now()
-	cropped, rect, err := cropTranslationRegion(frame, region)
-	if err != nil {
-		return err
-	}
-	encoded, err := capture.EncodePNGBytes(cropped)
-	if err != nil {
-		return fmt.Errorf("encode selection: %w", err)
-	}
-	dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(encoded)
-	if a.log != nil {
-		a.log.Infof(
-			"generation=%d backend_crop region=%dx%d+%d+%d scale=%.1f crop_png_bytes=%d crop_ms=%d",
-			generation,
-			rect.Dx(),
-			rect.Dy(),
-			rect.Min.X,
-			rect.Min.Y,
-			capture.OCRScaleForRect(rect),
-			len(encoded),
-			time.Since(startedAt).Milliseconds(),
-		)
-	}
-
-	a.startProcessing(cfg, dataURL, translator.NormalizeDirection(direction), generation, epoch)
+	a.startRegion(cfg, frame, region, translator.NormalizeDirection(direction), generation)
 	return nil
 }
 
-// A crop may finish after Escape or a newer capture. Check its source epoch
+// A request may arrive after Escape or a newer capture. Check its source epoch
 // under the same lock that replaces the active workflow's cancellation handle.
 func (a *App) newProcessingContext(epoch uint64) (context.Context, context.CancelFunc) {
 	a.mu.Lock()
@@ -890,7 +880,6 @@ func (a *App) startProcessing(cfg config.Config, base64Crop string, direction tr
 	if ctx == nil {
 		return
 	}
-
 	go func() {
 		defer cancel()
 		a.processImage(ctx, cfg, base64Crop, direction, generation)
@@ -917,7 +906,7 @@ func (a *App) ExtractText(base64Image string) (TextExtractionResult, error) {
 	result, err := a.runOCR(ctx, cfg, base64Image)
 	if err != nil {
 		if a.log != nil {
-			a.log.Errorf("mode=extract-text stage=ocr error=%v", err)
+			a.log.Errorf("mode=extract-text stage=ocr error_class=%s", ocrErrorClass(err))
 		}
 		return TextExtractionResult{}, err
 	}
@@ -990,15 +979,10 @@ func (a *App) ShowSettings() error {
 	runtime.WindowUnfullscreen(a.ctx)
 	a.invalidateCaptureWindowPreparation()
 	runtime.WindowSetAlwaysOnTop(a.ctx, false)
-	width, height := 680, 780
-	if screenHeight := availableScreenHeight(); screenHeight > 0 && height > screenHeight-48 {
-		height = screenHeight - 48
+	if !placeSettingsWindow() {
+		runtime.WindowSetSize(a.ctx, 680, 780)
+		runtime.WindowCenter(a.ctx)
 	}
-	if height < 480 {
-		height = 480
-	}
-	runtime.WindowSetSize(a.ctx, width, height)
-	runtime.WindowCenter(a.ctx)
 	if !a.requestSettingsOpen() {
 		if a.log != nil {
 			a.log.Infof("settings request deferred until frontend is ready")
@@ -1046,6 +1030,7 @@ func (a *App) captureAndEmit(wasVisible bool, mode string, epoch uint64, notice 
 	}
 
 	startedAt := time.Now()
+	a.warmCaptureOCR(mode, epoch)
 	if !a.hideCaptureWindow(epoch, wasVisible) {
 		return
 	}
@@ -1062,7 +1047,7 @@ func (a *App) captureAndEmit(wasVisible bool, mode string, epoch uint64, notice 
 			Message: err.Error(),
 			Buttons: []string{"OK"},
 		}); dialogErr != nil && a.log != nil {
-			a.log.Errorf("capture error dialog failed: %v", dialogErr)
+			a.log.Errorf("capture error dialog failed error_class=%s", logfile.ErrorClass(dialogErr))
 		}
 		return
 	}
@@ -1078,9 +1063,15 @@ func (a *App) publishCapture(result capture.Result, mode string, epoch uint64, n
 	}
 	a.selectedText = result.SelectedText
 	a.captureMode = mode
+	if mode == "screenshot" {
+		a.editorCaptureID = epoch
+	}
 	result.Notice = notice
-	a.captureOriginX = result.OriginX
-	a.captureOriginY = result.OriginY
+	scale := 1.0
+	if len(result.Displays) > 0 && result.Displays[0].Scale > 0 {
+		scale = result.Displays[0].Scale
+	}
+	a.captureDisplay = captureDisplay{result.OriginX, result.OriginY, result.Width, result.Height, scale}
 	defer a.mu.Unlock()
 	result.Image = a.captureAssets.Store(result.ImageBytes)
 	a.frame = result.Frame
@@ -1089,10 +1080,6 @@ func (a *App) publishCapture(result capture.Result, mode string, epoch uint64, n
 	result.Mode = mode
 	result.CaptureID = epoch
 	if a.log != nil {
-		scale := 1.0
-		if len(result.Displays) > 0 {
-			scale = result.Displays[0].Scale
-		}
 		a.log.Infof(
 			"capture completed total_ms=%d capture_ms=%d encode_ms=%d image=%dx%d origin=(%d,%d) scale=%.2f png_mode=%s png_bytes=%d payload_bytes=%d",
 			time.Since(startedAt).Milliseconds(),
@@ -1184,10 +1171,15 @@ func (a *App) processImage(ctx context.Context, cfg config.Config, base64Crop st
 	runtime.EventsEmit(a.ctx, "ocr-start", sentinelPayload{Generation: generation})
 
 	result, err := a.runOCR(ctx, cfg, base64Crop)
+	a.finishOCR(ctx, cfg, result, err, direction, generation, startedAt)
+}
+
+func (a *App) finishOCR(ctx context.Context, cfg config.Config, result ocr.Result, err error, direction translator.Direction, generation int, startedAt time.Time) {
+	if ctx.Err() != nil {
+		return
+	}
 	if err != nil {
-		if ctx.Err() == nil {
-			a.emitError("ocr", err, generation)
-		}
+		a.emitError("ocr", err, generation)
 		return
 	}
 	ocrElapsed := time.Since(startedAt)
@@ -1237,7 +1229,7 @@ func (a *App) processText(ctx context.Context, cfg config.Config, text string, b
 			Token:      token,
 		})
 	}
-	if translated, ok := translator.TryFastTranslation(text, direction); ok && strings.TrimSpace(cfg.SystemPrompt) == "" && strings.TrimSpace(cfg.Glossary) == "" {
+	if translated, ok := localLabelTranslation(ctx, cfg, text, direction); ok {
 		emitTranslationToken(translated)
 		if ctx.Err() != nil {
 			return
@@ -1303,6 +1295,7 @@ func (a *App) GetHistory() ([]history.Entry, error) {
 }
 
 func (a *App) ClearHistory() error {
+	a.ocrCache.Clear()
 	if a.historyStore == nil {
 		return nil
 	}
@@ -1331,17 +1324,16 @@ func (a *App) TestConnection(draft config.Config) error {
 }
 
 type EnvironmentStatus struct {
-	OCRReady           bool   `json:"ocrReady"`
-	OCRDetail          string `json:"ocrDetail"`
-	APIKeyConfigured   bool   `json:"apiKeyConfigured"`
-	Shortcut           string `json:"shortcut"`
-	ScreenshotShortcut string `json:"screenshotShortcut"`
+	OCRStatus            string   `json:"ocrStatus"`
+	UnavailableShortcuts []string `json:"unavailableShortcuts"`
+	OCRReady             bool     `json:"ocrReady"`
+	OCRDetail            string   `json:"ocrDetail"`
+	APIKeyConfigured     bool     `json:"apiKeyConfigured"`
+	Shortcut             string   `json:"shortcut"`
+	ScreenshotShortcut   string   `json:"screenshotShortcut"`
 }
 
 const autostartValueName = "snapTrans"
-
-// appVersion is shown in the settings window and log output.
-const appVersion = "0.2.1"
 
 func (a *App) GetVersion() string {
 	return buildVersion()
@@ -1374,28 +1366,40 @@ func (a *App) IsAutoStartEnabled() (bool, error) {
 	return autostart.IsEnabled(autostartValueName)
 }
 
-// GetEnvironmentStatus reports whether the OCR executable and the LLM API
-// key are configured, so the settings window can surface issues up front.
+// GetEnvironmentStatus inspects saved settings only. Do file I/O outside the lock.
 func (a *App) GetEnvironmentStatus() EnvironmentStatus {
 	a.mu.Lock()
 	cfg := a.cfg.WithDefaults()
+	unavailable := []string{}
+	if a.shortcut == nil {
+		unavailable = append(unavailable, cfg.ShortcutKey)
+	}
+	if a.screenshotShortcut == nil {
+		unavailable = append(unavailable, cfg.ScreenshotShortcutKey)
+	}
+	if a.replyShortcut == nil {
+		unavailable = append(unavailable, cfg.ReplyShortcutKey)
+	}
 	a.mu.Unlock()
 
 	status := EnvironmentStatus{
-		APIKeyConfigured:   strings.TrimSpace(cfg.APIKey) != "",
-		Shortcut:           cfg.ShortcutKey,
-		ScreenshotShortcut: cfg.ScreenshotShortcutKey,
+		UnavailableShortcuts: unavailable,
+		APIKeyConfigured:     strings.TrimSpace(cfg.APIKey) != "",
+		Shortcut:             cfg.ShortcutKey,
+		ScreenshotShortcut:   cfg.ScreenshotShortcutKey,
 	}
 
 	cwd, _ := os.Getwd()
 	executable, _ := os.Executable()
 	resolved, err := ocr.ResolveExecutablePath(cfg.RapidOCRPath, cwd, executable)
 	if err != nil {
+		status.OCRStatus = "missing"
 		status.OCRReady = false
 		status.OCRDetail = err.Error()
 		return status
 	}
-	status.OCRReady = true
+	status.OCRStatus = ocr.CheckInstallation(resolved, cfg.OCRLanguage)
+	status.OCRReady = status.OCRStatus == "verified"
 	status.OCRDetail = resolved
 	return status
 }
@@ -1498,7 +1502,7 @@ func (a *App) emitError(stage string, err error, generation int) {
 		return
 	}
 	if a.log != nil {
-		a.log.Errorf("stage=%s generation=%d error=%v", stage, generation, err)
+		a.log.Errorf("stage=%s generation=%d error_class=%s", stage, generation, logfile.ErrorClass(err))
 	}
 
 	runtime.EventsEmit(a.ctx, "workflow-error", workflowError{

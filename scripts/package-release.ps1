@@ -8,6 +8,9 @@ param(
 
     [string]$OutputDirectory = "dist",
 
+    [ValidatePattern('^[^\\/:*?"<>|\r\n]+\.exe$')]
+    [string]$ExecutableName = "snapTrans.exe",
+
     [switch]$SkipBuild
 )
 
@@ -18,14 +21,20 @@ $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 $normalizedVersion = $Version.TrimStart("v")
 $packageName = "snapTrans-v$normalizedVersion-windows-x64"
 
-$appVersionPath = Join-Path $repoRoot "internal/desktop/app.go"
+$appVersionPath = Join-Path $repoRoot "internal/version/version.go"
 $appSource = Get-Content -Raw -LiteralPath $appVersionPath
-$versionMatch = [regex]::Match($appSource, 'const appVersion = "([^"]+)"')
+$versionMatch = [regex]::Match($appSource, 'const Number = "([^"]+)"')
 if (-not $versionMatch.Success) {
-    throw "Could not read appVersion from $appVersionPath"
+    throw "Could not read version from $appVersionPath"
 }
 if ($versionMatch.Groups[1].Value -ne $normalizedVersion) {
-    throw "Requested version $normalizedVersion does not match appVersion $($versionMatch.Groups[1].Value)"
+    throw "Requested version $normalizedVersion does not match version $($versionMatch.Groups[1].Value)"
+}
+$frontend = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $repoRoot 'frontend/package.json') | ConvertFrom-Json
+$windows = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $repoRoot 'wails.json') | ConvertFrom-Json
+$notes = Get-Content -Encoding UTF8 -LiteralPath (Join-Path $repoRoot 'docs/RELEASE-NOTES.md') -TotalCount 1
+if ($frontend.version -cne $normalizedVersion -or $windows.info.productVersion -ne ($normalizedVersion -split '-')[0] -or $notes -cne "# snapTrans v$normalizedVersion") {
+    throw 'Version mismatch in frontend/package.json, wails.json or docs/RELEASE-NOTES.md'
 }
 
 if (-not [IO.Path]::IsPathRooted($RapidOCRSource)) {
@@ -48,10 +57,10 @@ if (-not (Test-Path -LiteralPath $rapidOCRModels -PathType Container)) {
 $sourceDigest = Get-SnapTransSourceDigest -RepoRoot $repoRoot
 $buildIdentity = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ') + '-' + $sourceDigest
 if (-not $SkipBuild) {
-    Invoke-SnapTransWailsBuild -RepoRoot $repoRoot -BuildArguments @('-ldflags', "-X snaptrans/internal/desktop.buildID=$buildIdentity")
+    Invoke-SnapTransWailsBuild -RepoRoot $repoRoot -BuildArguments @('-o', $ExecutableName, '-ldflags', "-X snaptrans/internal/desktop.buildID=$buildIdentity")
 }
 
-$executablePath = Join-Path $repoRoot "build/bin/snapTrans.exe"
+$executablePath = Join-Path $repoRoot "build/bin/$ExecutableName"
 if (-not (Test-Path -LiteralPath $executablePath -PathType Leaf)) {
     throw "snapTrans.exe was not found at $executablePath"
 }
@@ -90,6 +99,9 @@ Copy-Item -LiteralPath (Join-Path $repoRoot "LICENSE") -Destination $packageRoot
 Copy-Item -LiteralPath (Join-Path $repoRoot "README.md") -Destination $packageRoot
 Copy-Item -LiteralPath (Join-Path $repoRoot "THIRD-PARTY-NOTICES.md") -Destination $packageRoot
 Copy-Item -LiteralPath (Join-Path $repoRoot "docs/RELEASE-NOTES.md") -Destination (Join-Path $packageRoot "RELEASE-NOTES.md")
+Copy-Item -LiteralPath (Join-Path $repoRoot "scripts/Check-install.cmd") -Destination $packageRoot
+$guide = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $repoRoot 'docs/START-HERE.txt')
+[IO.File]::WriteAllText((Join-Path $packageRoot 'START-HERE.txt'), $guide, [Text.UTF8Encoding]::new($true))
 Set-Content -LiteralPath (Join-Path $packageRoot 'BUILD.txt') -Value "Version: $normalizedVersion`nBuild: $buildIdentity" -Encoding ascii
 
 Compress-Archive -LiteralPath $packageRoot -DestinationPath $archivePath -CompressionLevel Optimal

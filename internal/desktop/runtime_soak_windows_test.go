@@ -1,0 +1,256 @@
+//go:build windows && production
+
+package desktop
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/lxn/win"
+	"github.com/stretchr/testify/require"
+	"github.com/wailsapp/wails/v2"
+	wr "github.com/wailsapp/wails/v2/pkg/runtime"
+	"snaptrans/internal/capture"
+	"snaptrans/internal/config"
+)
+
+// Run separately from the placement test (one Wails instance per process).
+// No startup hooks, tray, global shortcuts, user files or real screen capture.
+func TestHiddenWebViewSoak(t *testing.T) {
+	count := os.Getenv("SNAPTRANS_WEBVIEW_SOAK")
+	if count == "" {
+		t.Skip("opt in with a synthetic test image and cycle count")
+	}
+	n, err := strconv.Atoi(count)
+	require.NoError(t, err)
+	require.Positive(t, n)
+	require.FileExists(t, "../../frontend/dist/index.html", "build the frontend before running this test")
+	defer lockPhysicalDesktop()()
+	app, cfg, frame := regionFixture(t)
+	raw, err := capture.EncodeOCRPNG(context.Background(), frame)
+	require.NoError(t, err)
+	// In latency runs hold back the end of the stream so a UI which waits for
+	// completion cannot accidentally look as fast as a streaming one.
+	slowTail := os.Getenv("SNAPTRANS_TEST_SPLIT_STREAM") == "1"
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := requests.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		var reply strings.Builder
+		for i := 1; i <= 12; i++ {
+			fmt.Fprintf(&reply, "[%d] sample%d\n", i, id)
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"[1] \"}}]}\n\n")
+		w.(http.Flusher).Flush()
+		body := strings.TrimPrefix(reply.String(), "[1] ")
+		if slowTail {
+			first, rest, _ := strings.Cut(body, "\n")
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", first)
+			w.(http.Flusher).Flush()
+			time.Sleep(120 * time.Millisecond)
+			body = "\n" + rest
+		}
+		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", body)
+	}))
+	defer server.Close()
+	cfg.BaseURL, cfg.Model, cfg.APIKey = server.URL, "test", "synthetic"
+	// This isolated test has no history store. Enable multiple cached regions
+	// only for the separate alternating-selection benchmark.
+	cfg.RecordHistory = os.Getenv("SNAPTRANS_TEST_ALTERNATE_REGIONS") == "1"
+	cfg.AutoCopy, cfg.DirectImageInput = false, false
+	cfg.OCRIdleMinutes = 1
+	cfg.LowMemoryMode = os.Getenv("SNAPTRANS_TEST_LOW_MEMORY") == "1"
+	store := config.NewStoreAt(filepath.Join(t.TempDir(), "config.json"), "")
+	require.NoError(t, store.Save(cfg))
+	opts := NewOptions(app, os.DirFS("../../frontend/dist"), store)
+	require.Equal(t, cfg.LowMemoryMode, opts.Windows.WebviewGpuIsDisabled)
+	require.Equal(t, server.URL, app.cfg.BaseURL)
+	app.syncOCRWorker(app.cfg)
+	opts.OnStartup = func(ctx context.Context) { app.ctx = ctx }
+	opts.OnShutdown = nil
+	opts.AlwaysOnTop = false
+	opts.Windows.WebviewUserDataPath = testWebViewProfile(t)
+	done := make(chan error, 1)
+	opts.OnDomReady = func(ctx context.Context) {
+		defer wr.Quit(ctx)
+		sample := capture.Result{Frame: frame, ImageBytes: raw, Width: 1920, Height: 1080}
+		done <- exerciseWebView(ctx, app, sample, n, t.Logf)
+	}
+	require.NoError(t, wails.Run(opts))
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	default:
+		t.Fatal("WebView did not initialize")
+	}
+	require.Equal(t, int64(n), requests.Load())
+	t.Logf("cycles=%d local_streams=%d", n, requests.Load())
+}
+
+func exerciseWebView(ctx context.Context, app *App, sample capture.Result, n int, logf func(string, ...any)) error {
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		app.mu.Lock()
+		ready := app.frontendReady
+		app.mu.Unlock()
+		if ready {
+			break
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("Vue did not signal frontend ready")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	events := make(chan string, 8)
+	defer wr.EventsOn(ctx, "test-cycle", func(args ...any) { events <- fmt.Sprint(args...) })()
+	expect := func(want string) error {
+		select {
+		case got := <-events:
+			if got != want {
+				return fmt.Errorf("expected %s, received %s", want, got)
+			}
+		case <-time.After(20 * time.Second):
+			return fmt.Errorf("timed out waiting for %s", want)
+		}
+		if hwnd := mainWindowHandle(); hwnd == 0 || win.IsWindowVisible(hwnd) {
+			return fmt.Errorf("expected hidden test window")
+		}
+		return nil
+	}
+	started := make(chan time.Time, 1)
+	defer wr.EventsOn(ctx, "ocr-start", func(_ ...any) { started <- time.Now() })()
+	delays := make([]time.Duration, 0, n)
+	type timing struct {
+		release, token time.Duration
+		streaming      bool
+	}
+	first := make(chan timing, 1)
+	defer wr.EventsOn(ctx, "test-first", func(args ...any) {
+		if len(args) != 3 {
+			return
+		}
+		release, ok1 := args[0].(float64)
+		token, ok2 := args[1].(float64)
+		streaming, ok3 := args[2].(bool)
+		if ok1 && ok2 && ok3 {
+			first <- timing{time.Duration(release) * time.Microsecond, time.Duration(token) * time.Microsecond, streaming}
+		}
+	})()
+	releaseTimes, tokenTimes := make([]time.Duration, 0, n), make([]time.Duration, 0, n)
+	streamed := 0
+	alternate := app.cfg.RecordHistory
+	wr.WindowExecJS(ctx, "window.testAlternate = "+strconv.FormatBool(alternate)+";"+webViewDriver)
+	if err := expect("ready"); err != nil {
+		return err
+	}
+	for i := 1; i <= n; i++ {
+		if n >= 200 && i == n/2+1 {
+			logf("idle for 70s after %d cycles", i-1)
+			time.Sleep(70 * time.Second)
+		}
+		if !alternate {
+			app.ocrCache.Clear()
+		}
+		_, id, ok := app.beginCapture()
+		if !ok {
+			return fmt.Errorf("capture %d rejected", i)
+		}
+		app.warmCaptureOCR("translate", id)
+		published := time.Now()
+		app.publishCapture(sample, "translate", id, "", published)
+		app.finishCapture(id)
+		if err := expect(strconv.Itoa(i)); err != nil {
+			return err
+		}
+		select {
+		case at := <-started:
+			delays = append(delays, at.Sub(published))
+		case <-time.After(time.Second):
+			return fmt.Errorf("missing OCR start for cycle %d", i)
+		}
+		select {
+		case measurement := <-first:
+			releaseTimes = append(releaseTimes, measurement.release)
+			tokenTimes = append(tokenTimes, measurement.token)
+			if measurement.streaming {
+				streamed++
+			}
+		case <-time.After(time.Second):
+			return fmt.Errorf("missing first text for cycle %d", i)
+		}
+		app.mu.Lock()
+		retained := app.frame != nil || app.processing != nil
+		app.mu.Unlock()
+		app.captureAssets.mu.RLock()
+		retained = retained || app.captureAssets.bytes != 0 || len(app.captureAssets.images) != 0
+		app.captureAssets.mu.RUnlock()
+		if retained {
+			return fmt.Errorf("retained frame or processing after %d", i)
+		}
+		if i%50 == 0 {
+			logf("cycles=%d", i)
+		}
+	}
+	reportLatency(logf, "publish to OCR start (synthetic drag)", delays)
+	reportLatency(logf, "release to first DOM text", releaseTimes)
+	reportLatency(logf, "first content token to DOM text", tokenTimes)
+	logf("text rendered before completion: %d/%d", streamed, n)
+	if os.Getenv("SNAPTRANS_TEST_SPLIT_STREAM") == "1" && streamed == 0 {
+		return fmt.Errorf("all cycles waited for the end of the stream")
+	}
+	return nil
+}
+
+// Keep the window hidden. Drive the real Vue mouse and keyboard handlers,
+// requiring a fresh streamed result in the DOM before closing each overlay.
+const webViewDriver = `(()=>{
+ const send=s=>window.runtime.EventsEmit("test-cycle",s);
+ try{
+ const api=window.go.desktop.App;
+ const hidden=async()=>true;
+ api.ShowCaptureWindowForCapture=hidden;
+ if(api.ShowCaptureWindowForCapture!==hidden) throw Error("show override failed");
+ const translate=api.TranslateRegion;
+ api.TranslateRegion=(r,...args)=>translate({...r,refresh:true},...args);
+ const find=id=>document.querySelector('[data-testid="'+id+'"]');
+ let phase="ready",cycle=0,released=0,tokenAt=0,measured=false,complete=false;
+ window.runtime.EventsOn("translation-token",e=>{if(!tokenAt&&e.token.includes("sample"))tokenAt=performance.now()});
+ window.runtime.EventsOn("translation-done",()=>{complete=true});
+ window.runtime.EventsOn("workflow-error",e=>send("error "+e.stage+" "+e.message));
+ new MutationObserver(()=>{
+    if(phase==="ready"&&find("capture-hint")){
+        phase="running";
+        const el=find("capture-hint").closest("section");
+        const mouse=(type,x,y)=>el.dispatchEvent(new MouseEvent(type,{clientX:x,clientY:y,button:0,bubbles:true}));
+        mouse("mousedown",0,0);
+        const right=innerWidth-(window.testAlternate&&cycle%2 ? 80 : 1);
+        mouse("mousemove",right,innerHeight-1);
+        measured=false;complete=false;tokenAt=0;released=performance.now();
+        mouse("mouseup",right,innerHeight-1);
+    } else if(phase==="running"&&find("result-panel")?.textContent.includes("sample"+(cycle+1))){
+        if(!measured){
+          const now=performance.now();
+          if(!tokenAt) return send("content token missing");
+          window.runtime.EventsEmit("test-first",Math.round((now-released)*1000),Math.round((now-tokenAt)*1000),!complete);
+          measured=true;
+        }
+        if(!find("retranslate"))return;
+        phase="closing";
+        window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}));
+    } else if(phase==="closing"&&!find("result-panel")&&!document.querySelector("section canvas")){
+        phase="ready";
+        send(String(++cycle));
+    }
+ }).observe(document.body,{childList:true,subtree:true,characterData:true});
+ send("ready");
+ }catch(e){send(String(e))}
+})()`

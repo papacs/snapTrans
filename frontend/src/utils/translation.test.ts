@@ -10,6 +10,11 @@ import type { OCRBlock } from "./selection";
 const block = (text: string): OCRBlock => ({ text, x: 0, y: 0, width: 0.2, height: 0.1 });
 
 describe("detectDirectionForText", () => {
+  it("ignores numeric fields and accounts for kana or hangul in Han selections", () => {
+    expect(detectDirectionForText("订单金额 1,250.00 2026-12-16")).toBe("to-en");
+    expect(detectDirectionForText("注文番号を確認してください")).toBe("to-zh");
+    expect(detectDirectionForText("付款金額 확인 방법")).toBe("to-zh");
+  });
   it.each(["ใบแจ้งหนี้", "Total ยอดรวม 1,250 บาท", "合计金额 ยอดรวม"])("targets Chinese for %s", text => {
     expect(detectDirectionForText(text)).toBe("to-zh");
   });

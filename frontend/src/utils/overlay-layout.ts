@@ -206,6 +206,57 @@ export const approximateTextWidth: MeasureText = (text, fontSize) =>
     0,
   );
 
+// Wrap one paragraph. Source offsets let a streaming view retain completed
+// lines without deriving character positions from trimmed display strings.
+export function wrapParagraph(
+  paragraph: string,
+  fontSize: number,
+  width: number,
+  measure: MeasureText = approximateTextWidth,
+  indent = 0,
+  onLineStart?: (tokenOffset: number) => void,
+): string[] {
+  const lines: string[] = [];
+  let line = "";
+  let start = 0;
+  const limit = () => lines.length ? width - indent : width;
+  const flush = () => {
+    if (line.trim()) {
+      lines.push(line.trimEnd());
+      onLineStart?.(start);
+    }
+    line = "";
+  };
+  const tokens = paragraph.matchAll(
+    /[A-Za-z0-9]+(?:['’./:@_-][A-Za-z0-9]+)*[，。！？、：；）】》」』”’.,!?;:]*|\s+|[（【《「『“‘]*[^\s]\p{M}*(?:\u200d[^\s]\p{M}*)*[，。！？、：；）】》」』”’.,!?;:]*/gu,
+  );
+  for (const match of tokens) {
+    const token = match[0];
+    const offset = match.index;
+    if (line && measure(line + token, fontSize) <= limit()) {
+      line += token;
+      continue;
+    }
+    if (line) flush();
+    if (!token.trim()) continue;
+    start = offset;
+    // A word that fits the next line needs just one measurement.
+    if (measure(token, fontSize) <= limit()) {
+      line = token;
+      continue;
+    }
+    for (const part of token.matchAll(/\P{M}\p{M}*(?:\u200d\P{M}\p{M}*)*|\p{M}+/gu)) {
+      if (line && measure(line + part[0], fontSize) > limit()) {
+        flush();
+        // A split word must be retokenized from its original start.
+      }
+      line += part[0];
+    }
+  }
+  flush();
+  return lines;
+}
+
 export function wrapOverlayText(
   text: string,
   fontSize: number,
@@ -213,42 +264,8 @@ export function wrapOverlayText(
   measure: MeasureText = approximateTextWidth,
   indent = 0,
 ): string[] {
-  const lines: string[] = [];
-  for (const paragraph of text.split("\n")) {
-    let line = "";
-    const tokens =
-      paragraph.match(
-        /[A-Za-z0-9]+(?:['’./:@_-][A-Za-z0-9]+)*[，。！？、：；）】》」』”’.,!?;:]*|\s+|[（【《「『“‘]*[^\s]\p{M}*[，。！？、：；）】》」』”’.,!?;:]*/gu,
-      ) ?? [];
-    for (const token of tokens) {
-      if (
-        measure(line + token, fontSize) <=
-        width - (lines.length > 0 ? indent : 0)
-      ) {
-        line += token;
-        continue;
-      }
-      if (line.trim()) {
-        lines.push(line.trimEnd());
-        line = "";
-      }
-      if (!token.trim()) continue;
-      // Only break a word when the word itself cannot fit the column.
-      for (const char of token.match(/\P{M}\p{M}*|\p{M}+/gu) ?? []) {
-        if (
-          line &&
-          measure(line + char, fontSize) >
-            width - (lines.length > 0 ? indent : 0)
-        ) {
-          lines.push(line);
-          line = "";
-        }
-        line += char;
-      }
-    }
-    if (line.trim()) lines.push(line.trimEnd());
-  }
-  return lines;
+  return text.split("\n").flatMap(paragraph =>
+    wrapParagraph(paragraph, fontSize, width, measure, indent));
 }
 function ellipsize(
   text: string,

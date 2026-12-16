@@ -11,9 +11,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-func availableScreenHeight() int {
-	return 0
-}
+func placeSettingsWindow() bool { return false }
 
 type manualScrollTarget struct {
 	window uintptr
@@ -39,7 +37,7 @@ func applyManualScrollHole(_ uintptr, _ image.Rectangle) error {
 
 func restoreManualScrollOverlay(_ uintptr) {}
 
-func moveWindowToDisplay(_ context.Context, _ int, _ int) {}
+func moveWindowToDisplay(_ context.Context, _ captureDisplay) {}
 
 func waitForWindowHidden() {
 	time.Sleep(16 * time.Millisecond)

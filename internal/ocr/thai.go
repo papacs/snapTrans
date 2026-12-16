@@ -30,7 +30,7 @@ func thaiAssets(cache string) (ocrRuntimeAsset, ocrRuntimeAsset) {
 }
 
 // PrepareThaiOCR downloads only fixed public assets, never screenshots or credentials.
-func PrepareThaiOCR(ctx context.Context, path string) error {
+func PrepareThaiOCR(ctx context.Context, path, language string) error {
 	cwd, _ := os.Getwd()
 	executable, _ := os.Executable()
 	resolved, err := ResolveExecutablePath(path, cwd, executable)
@@ -41,8 +41,13 @@ func PrepareThaiOCR(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	stock := stockOCRRuntimeProfile.executable
-	if digest, _, err := hashOCRRuntimeAsset(resolved, stock.size, nil); err != nil || digest != stock.digest {
+	// Auto needs the default recognizer as well. Validate local dependencies
+	// before starting a download or changing the active profile.
+	switch checkBundledModels(resolved, language, stockOCRRuntimeProfile) {
+	case "models":
+		return errors.New("OCR model files are missing or damaged. Extract the complete RapidOCR-json v0.2.0 folder and save again")
+	case "verified":
+	default:
 		return errors.New("Thai OCR requires the bundled RapidOCR-json v0.2.0 executable")
 	}
 	model, keys := thaiAssets(cache)

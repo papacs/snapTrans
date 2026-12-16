@@ -36,6 +36,8 @@ declare global {
           SaveSettings: (config: AppConfig, autoStart: boolean) => Promise<void>;
           TriggerTranslation: () => Promise<void>;
           TranslateSelection: (id: string, direction: TranslationDirection, generation: number) => Promise<void>;
+          RefreshSelection: (id: string, direction: TranslationDirection, generation: number) => Promise<void>;
+          ReportTranslationTiming: (generation: number, mode: string, origin: string, milestone: string, elapsedMS: number) => Promise<void>;
           TriggerCapture: () => Promise<void>;
           TriggerScreenshot: () => Promise<void>;
           TriggerReply: () => Promise<void>;

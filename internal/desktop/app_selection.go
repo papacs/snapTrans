@@ -37,6 +37,7 @@ func (a *App) invalidateCaptureRequestLocked() {
 	a.captureEpoch++
 	a.captureInFlight = false
 	a.captureMode = ""
+	a.editorCaptureID = 0
 	if a.captureCancel != nil {
 		a.captureCancel()
 		a.captureCtx, a.captureCancel = nil, nil
@@ -130,6 +131,14 @@ func (a *App) captureSelectedText(selected selection.Result, wasVisible bool, ep
 	return nil
 }
 func (a *App) TranslateSelection(id string, direction string, generation int) error {
+	return a.translateSelection(id, direction, generation, false)
+}
+
+func (a *App) RefreshSelection(id string, direction string, generation int) error {
+	return a.translateSelection(id, direction, generation, true)
+}
+
+func (a *App) translateSelection(id string, direction string, generation int, refresh bool) error {
 	a.mu.Lock()
 	if a.shuttingDown {
 		a.mu.Unlock()
@@ -148,6 +157,9 @@ func (a *App) TranslateSelection(id string, direction string, generation int) er
 	ctx, cancel := context.WithCancel(a.lifetimeContextLocked())
 	a.processing = cancel
 	a.mu.Unlock()
+	if refresh {
+		ctx = translator.WithFreshTranslation(ctx)
+	}
 	lines := make([]string, len(blocks))
 	for i, block := range blocks {
 		lines[i] = block.Text

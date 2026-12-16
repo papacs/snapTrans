@@ -54,6 +54,10 @@ func (r *RapidOCR) ExtractText(ctx context.Context, imageDataURL string) (string
 }
 
 func (r *RapidOCR) ExtractResult(ctx context.Context, imageDataURL string) (Result, error) {
+	return r.ExtractImage(ctx, ImageFromDataURL(imageDataURL))
+}
+
+func (r *RapidOCR) ExtractImage(ctx context.Context, input ImageInput) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
@@ -69,21 +73,21 @@ func (r *RapidOCR) ExtractResult(ctx context.Context, imageDataURL string) (Resu
 	// The bundled engine accepts base64 over stdin. A single-use worker avoids
 	// narrow Windows argv corrupting Unicode temp paths, and never writes the
 	// screenshot to disk. Keep the CLI path for custom executables.
-	if r.Language == "th" {
+	if r.Language == "th" || r.Language == "auto" {
 		worker := NewWorkerForLanguage(resolvedExecutable, r.Timeout, r.Language)
 		defer worker.Close()
-		return worker.Run(ctx, imageDataURL)
+		return worker.RunImage(ctx, input)
 	}
 	if strings.EqualFold(filepath.Base(resolvedExecutable), stockOCRRuntimeProfile.executable.name) {
 		digest, _, hashErr := hashOCRRuntimeAsset(resolvedExecutable, stockOCRRuntimeProfile.executable.size, nil)
 		if hashErr == nil && digest == stockOCRRuntimeProfile.executable.digest {
 			worker := NewRapidOCRWorker(resolvedExecutable, r.Timeout)
 			defer worker.Close()
-			return worker.Run(ctx, imageDataURL)
+			return worker.RunImage(ctx, input)
 		}
 	}
 
-	imageBytes, err := DecodeImageDataURL(imageDataURL)
+	imageBytes, err := input.bytes()
 	if err != nil {
 		return Result{}, err
 	}
@@ -181,8 +185,13 @@ func ResolveExecutablePath(configuredPath string, workingDirectory string, execu
 	if filepath.IsAbs(configuredPath) {
 		candidates = appendUniquePath(candidates, filepath.Clean(configuredPath))
 	} else {
-		addCandidate(workingDirectory)
 		exeDir := filepath.Dir(executablePath)
+		// The portable bundle belongs to the selected version. A shortcut
+		// may still have the previous release as its working directory.
+		if strings.EqualFold(filepath.Clean(configuredPath), "RapidOCR-json_v0.2.0") {
+			addCandidate(exeDir)
+		}
+		addCandidate(workingDirectory)
 		addCandidate(exeDir)
 		if filepath.Base(exeDir) == "bin" && filepath.Base(filepath.Dir(exeDir)) == "build" {
 			addCandidate(filepath.Dir(filepath.Dir(exeDir)))
@@ -422,6 +431,9 @@ func textFromArray(value []any) (string, bool) {
 func blockFromMap(value map[string]any, imageWidth int, imageHeight int, text string) (Block, bool) {
 	for _, key := range []string{"box", "bbox"} {
 		if block, ok := blockFromBox(value[key], imageWidth, imageHeight, text); ok {
+			if score, ok := value["score"].(float64); ok && score > 0 && score <= 1 {
+				block.Confidence = score
+			}
 			return block, true
 		}
 	}
@@ -536,15 +548,18 @@ func sortBlocks(blocks []Block) {
 
 func dedupeBlocks(blocks []Block) []Block {
 	result := make([]Block, 0, len(blocks))
+	seen := make(map[string][]int, len(blocks))
 	for _, block := range blocks {
+		key := normalizedBlockText(block.Text)
 		duplicate := false
-		for _, existing := range result {
-			if normalizedBlockText(block.Text) == normalizedBlockText(existing.Text) && blockOverlapRatio(block, existing) >= 0.72 {
+		for _, index := range seen[key] {
+			if blockOverlapRatio(block, result[index]) >= 0.72 {
 				duplicate = true
 				break
 			}
 		}
 		if !duplicate {
+			seen[key] = append(seen[key], len(result))
 			result = append(result, block)
 		}
 	}

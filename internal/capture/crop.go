@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"context"
 	"image"
 	"image/color"
 	"image/draw"
@@ -27,37 +28,48 @@ func OCRScaleForRect(rect image.Rectangle) float64 {
 // CropForOCR extracts rect from frame, applying the same upscaling rule as
 // the frontend crop pipeline with high-quality bilinear filtering.
 func CropForOCR(frame image.Image, rect image.Rectangle) *image.RGBA {
+	img, _ := CropForOCRContext(context.Background(), frame, rect)
+	return img
+}
+
+// CropForOCRContext returns an independent image and can stop during upscaling.
+func CropForOCRContext(ctx context.Context, frame image.Image, rect image.Rectangle) (*image.RGBA, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	scale := OCRScaleForRect(rect)
 	dstWidth := maxInt(1, intRound(float64(rect.Dx())*scale))
 	dstHeight := maxInt(1, intRound(float64(rect.Dy())*scale))
 
 	target := image.NewRGBA(image.Rect(0, 0, dstWidth, dstHeight))
-	scaleBilinear(target, frame, rect)
-	return target
+	if err := scaleBilinear(ctx, target, frame, rect); err != nil {
+		return nil, err
+	}
+	return target, nil
 }
 
 // scaleBilinear resizes the srcRect region of src into target using
 // bilinear interpolation with center-aligned source coordinates.
-func scaleBilinear(target *image.RGBA, src image.Image, srcRect image.Rectangle) {
+func scaleBilinear(ctx context.Context, target *image.RGBA, src image.Image, srcRect image.Rectangle) error {
 	srcWidth := srcRect.Dx()
 	srcHeight := srcRect.Dy()
 	if srcWidth <= 0 || srcHeight <= 0 {
-		return
+		return ctx.Err()
 	}
 
 	sampleRect := srcRect.Intersect(src.Bounds())
 	if sampleRect.Empty() {
-		return
+		return ctx.Err()
 	}
 
 	dstWidth := target.Bounds().Dx()
 	dstHeight := target.Bounds().Dy()
 	if dstWidth <= 0 || dstHeight <= 0 {
-		return
+		return ctx.Err()
 	}
 	if srcWidth == dstWidth && srcHeight == dstHeight && srcRect.In(src.Bounds()) {
 		draw.Draw(target, target.Bounds(), src, srcRect.Min, draw.Src)
-		return
+		return ctx.Err()
 	}
 
 	minX := sampleRect.Min.X
@@ -70,6 +82,9 @@ func scaleBilinear(target *image.RGBA, src image.Image, srcRect image.Rectangle)
 	rgbaFrame, isRGBA := src.(*image.RGBA)
 
 	for y := 0; y < dstHeight; y++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		sy := (float64(y)+0.5)*float64(srcHeight)/float64(dstHeight) - 0.5 + float64(minY)
 		y0 := int(math.Floor(sy))
 		fy := sy - float64(y0)
@@ -101,6 +116,7 @@ func scaleBilinear(target *image.RGBA, src image.Image, srcRect image.Rectangle)
 			target.SetRGBA(x, y, top)
 		}
 	}
+	return ctx.Err()
 }
 
 // Keep the generic sampler's 16-bit interpolation and rounding without boxing

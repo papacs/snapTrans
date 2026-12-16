@@ -88,30 +88,25 @@ func applyOCRRuntimeProfile(cmd *exec.Cmd, cacheRoot string, profile ocrRuntimeP
 			return false, nil
 		}
 	}
-	actual, _, err := hashOCRRuntimeAsset(cmd.Path, profile.executable.size, nil)
-	if err != nil || actual != profile.executable.digest {
-		return false, errOCRRuntimeUnsupported
-	}
+	// The executable and all source models are independent, similarly sized
+	// reads. Join both checks before touching the cache or changing the command.
+	executableOK := make(chan bool, 1)
+	go func() {
+		actual, _, err := hashOCRRuntimeAsset(cmd.Path, profile.executable.size, nil)
+		executableOK <- err == nil && actual == profile.executable.digest
+	}()
 	metadata := ocrRuntimeMetadata()
 	source := filepath.Join(filepath.Dir(cmd.Path), "models")
-	expected := make([]ocrRuntimeAsset, 0, len(profile.files))
-	for _, file := range profile.files {
-		original, configured, err := hashOCRRuntimeAsset(file.path(source), file.size, metadata)
-		if err != nil || original != file.digest {
-			return false, errOCRRuntimeUnsupported
-		}
-		if file.model {
-			file.digest = configured
-			file.size += int64(len(metadata))
-		}
-		expected = append(expected, file)
+	expected, valid := verifiedOCRModels(source, profile.files, metadata)
+	if !<-executableOK || !valid {
+		return false, errOCRRuntimeUnsupported
 	}
 	digest := sha256.New()
 	fmt.Fprintln(digest, ocrRuntimeConfigJSON, profile.executable.digest)
 	for _, file := range expected {
 		fmt.Fprintln(digest, file.name, file.size, file.digest)
 	}
-	cacheRoot, err = filepath.Abs(cacheRoot)
+	cacheRoot, err := filepath.Abs(cacheRoot)
 	if err != nil {
 		return false, err
 	}
@@ -137,6 +132,22 @@ func applyOCRRuntimeProfile(cmd *exec.Cmd, cacheRoot string, profile ocrRuntimeP
 	cmd.Args = append(cmd.Args, "--models=.")
 	cmd.Env = append(nextEnv, "ORT_LOAD_CONFIG_FROM_MODEL=1")
 	return true, nil
+}
+
+func verifiedOCRModels(source string, files []ocrRuntimeAsset, metadata []byte) ([]ocrRuntimeAsset, bool) {
+	expected := make([]ocrRuntimeAsset, 0, len(files))
+	for _, file := range files {
+		original, configured, err := hashOCRRuntimeAsset(file.path(source), file.size, metadata)
+		if err != nil || original != file.digest {
+			return nil, false
+		}
+		if file.model {
+			file.digest = configured
+			file.size += int64(len(metadata))
+		}
+		expected = append(expected, file)
+	}
+	return expected, true
 }
 
 // Sum the original and configured bytes in one pass. Reading each model again

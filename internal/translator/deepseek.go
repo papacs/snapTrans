@@ -61,25 +61,29 @@ func NormalizeDirection(value string) Direction {
 // DetectDirection guesses the translation direction from the OCR text:
 // Chinese-dominated text is translated to English, otherwise to Chinese.
 func DetectDirection(text string) Direction {
-	hanCount := 0
-	thaiCount := 0
-	otherCount := 0
+	var hanCount, thaiCount, kanaCount, hangulCount, letters int
 	for _, char := range text {
-		if unicode.IsSpace(char) {
+		// Prices, invoice numbers and dates carry no language evidence.
+		if !unicode.IsLetter(char) {
 			continue
 		}
-		if unicode.Is(unicode.Han, char) {
+		letters++
+		switch {
+		case unicode.Is(unicode.Han, char):
 			hanCount++
-		} else {
-			otherCount++
-			if unicode.Is(unicode.Thai, char) && unicode.IsLetter(char) {
-				thaiCount++
-			}
+		case unicode.Is(unicode.Thai, char):
+			thaiCount++
+		case unicode.In(char, unicode.Hiragana, unicode.Katakana):
+			kanaCount++
+		case unicode.Is(unicode.Hangul, char):
+			hangulCount++
 		}
 	}
-	total := hanCount + otherCount
-	// Avoid switching a Thai document to English because of a Chinese heading.
-	if hanCount > thaiCount && float64(hanCount)/float64(total) > 0.35 {
+	// Japanese and Korean selections can include a large amount of Han text.
+	if (kanaCount >= 2 || hangulCount >= 2) && (kanaCount+hangulCount)*8 >= letters {
+		return DirectionToChinese
+	}
+	if hanCount > thaiCount && hanCount*100 > letters*35 {
 		return DirectionToEnglish
 	}
 	return DirectionToChinese
@@ -128,54 +132,36 @@ func (d *OpenAICompatible) Warm(ctx context.Context) error {
 	return nil
 }
 
-// Ping verifies the selected input mode using only synthetic test content.
+// Ping exercises the same streaming protocol as a translation. Only synthetic
+// text or a generated color swatch is sent. It never consults the memo.
 func (d *OpenAICompatible) Ping(ctx context.Context, imageInput ...bool) error {
-	message := openai.ChatCompletionMessage{Role: openai.ChatMessageRoleUser, Content: "ping"}
-	maxTokens := 1
-	var images []string
+	if d.options.Provider != "codex" && strings.TrimSpace(d.options.APIKey) == "" {
+		return errors.New("LLM API key is required")
+	}
 	imageProbe := len(imageInput) > 0 && imageInput[0]
+	message := openai.ChatCompletionMessage{Role: openai.ChatMessageRoleUser, Content: "Reply with only the word OK."}
 	if imageProbe {
 		var err error
 		message, err = connectionVisionProbe()
 		if err != nil {
 			return err
 		}
-		images = []string{message.MultiContent[1].ImageURL.URL}
-		maxTokens = 16
 	}
-	if d.options.Provider == "codex" {
-		input := message.Content
-		if imageProbe {
-			input = message.MultiContent[0].Text
-		}
-		answer, err := codex.StreamFast(ctx, d.options.CodexPath, d.options.Model, "Answer the test request only. Do not use tools.", input, d.options.CodexReasoningEffort, func(string) {}, images...)
-		if err == nil && imageProbe {
-			err = validateVisionProbeAnswer(answer)
-		}
-		return err
-	}
-	if strings.TrimSpace(d.options.APIKey) == "" {
-		return errors.New("LLM API key is required")
-	}
-
-	clientConfig := openai.DefaultConfig(d.options.APIKey)
-	clientConfig.BaseURL = d.options.BaseURL
-	clientConfig.HTTPClient = translationHTTPClient(d.options.Model)
-	client := openai.NewClientWithConfig(clientConfig)
-
-	response, err := client.CreateChatCompletion(ctx, openai.ChatCompletionRequest{
-		Model:     d.options.Model,
-		Messages:  []openai.ChatCompletionMessage{message},
-		MaxTokens: maxTokens,
-	})
+	answer, err := d.stream(ctx, openai.ChatCompletionRequest{
+		Model: d.options.Model, Stream: true, MaxTokens: 32,
+		Messages: []openai.ChatCompletionMessage{
+			{Role: openai.ChatMessageRoleSystem, Content: "Answer the test request only. Do not use tools."},
+			message,
+		},
+	}, func(string) {})
 	if err != nil {
-		return fmt.Errorf("connection failed: %w", err)
+		return fmt.Errorf("streaming connection failed: %w", err)
 	}
 	if imageProbe {
-		if len(response.Choices) == 0 {
-			return errors.New("image connection test returned no answer")
-		}
-		return validateVisionProbeAnswer(response.Choices[0].Message.Content)
+		return validateVisionProbeAnswer(answer)
+	}
+	if strings.TrimSpace(answer) == "" {
+		return errors.New("model returned no text")
 	}
 	return nil
 }
@@ -194,7 +180,7 @@ func (d *OpenAICompatible) Translate(ctx context.Context, sourceText string, dir
 		return err
 	}
 	key := translationMemoKey(d.options, "text", sourceText, direction)
-	if cached, ok := recentTranslations.get(key, time.Now()); ok {
+	if cached, ok := cachedTranslation(ctx, key); ok {
 		slog.Info("Translation cache hit", "mode", "text")
 		onToken(cached.text)
 		return ctx.Err()

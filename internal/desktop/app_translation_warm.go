@@ -8,6 +8,7 @@ import (
 
 	"snaptrans/internal/codex"
 	"snaptrans/internal/config"
+	"snaptrans/internal/logfile"
 	"snaptrans/internal/translator"
 )
 
@@ -113,7 +114,7 @@ func (a *App) prewarmCaptureConnection(mode string) {
 				err = client.WarmTranslation(ctx, direction)
 			}
 			if err != nil && parent.Err() == nil && !errors.Is(err, context.Canceled) && a.log != nil {
-				a.log.Errorf("Codex warm-up failed: %v", err)
+				a.log.Errorf("Codex warm-up failed error_class=%s", logfile.ErrorClass(err))
 			}
 		}()
 		return
@@ -173,7 +174,7 @@ func (a *App) WarmReply(scene, inputMode string) error {
 		client := translator.NewOpenAICompatible(translationOptions(cfg))
 		err := client.WarmReply(ctx, scene, cfg.UILanguage, inputMode == "image")
 		if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) && a.log != nil {
-			a.log.Errorf("Codex reply warm-up failed: %v", err)
+			a.log.Errorf("Codex reply warm-up failed error_class=%s", logfile.ErrorClass(err))
 		}
 	}()
 	return nil

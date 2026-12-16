@@ -7,6 +7,7 @@ import (
 	"image"
 	"snaptrans/internal/capture"
 	"snaptrans/internal/config"
+	"snaptrans/internal/logfile"
 	"snaptrans/internal/translator"
 	"strings"
 	"time"
@@ -68,6 +69,9 @@ func (a *App) StartTextAction(request TextActionRequest) error {
 		if request.Scene != "" && request.Scene != "work" && request.Scene != "social" && request.Scene != "general" {
 			return errors.New("unknown reply scene")
 		}
+		if request.Region != nil && request.Region.CaptureID != epoch {
+			return errors.New("selection expired; capture again")
+		}
 		if request.Region != nil && !validRegion(*request.Region) {
 			return errors.New("invalid reply region")
 		}
@@ -109,7 +113,7 @@ func (a *App) StartTextAction(request TextActionRequest) error {
 			if replyInputMode(cfg, request) == "image" {
 				var dataURL string
 				region := request.Region
-				dataURL, err = capture.EncodeVisionCrop(frame, image.Rect(region.X, region.Y, region.X+region.Width, region.Y+region.Height))
+				dataURL, err = capture.EncodeVisionCropContext(ctx, frame, image.Rect(region.X, region.Y, region.X+region.Width, region.Y+region.Height))
 				if err == nil {
 					emit(TextActionEvent{ID: request.ID, Stage: "writing", Image: dataURL})
 					preparedAt = time.Now()
@@ -137,7 +141,7 @@ func (a *App) StartTextAction(request TextActionRequest) error {
 		if err != nil {
 			event.Error = err.Error()
 			if a.log != nil {
-				a.log.Errorf("action=%s input_mode=%s error=%v", request.Action, inputMode, err)
+				a.log.Errorf("action=%s input_mode=%s error_class=%s", request.Action, inputMode, logfile.ErrorClass(err))
 			}
 		}
 		// Timeouts still need a terminal event; explicit cancellation does not.
@@ -219,4 +223,7 @@ func (a *App) SaveLearningCard(source, meaning, example string) error {
 	}
 	return a.historyStore.AddLearning(source, meaning, example)
 }
-func (a *App) DeleteSavedEntry(id string) error { return a.historyStore.DeleteSaved(id) }
+func (a *App) DeleteSavedEntry(id string) error {
+	a.ocrCache.Clear()
+	return a.historyStore.DeleteSaved(id)
+}

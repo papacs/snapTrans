@@ -1,6 +1,7 @@
 package translator
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"sync"
@@ -11,6 +12,25 @@ import (
 // hashes: screenshots, source text and credentials are never retained here.
 // Replies and other generative actions deliberately bypass it.
 var recentTranslations translationMemo
+
+type freshTranslationKey struct{}
+
+// WithFreshTranslation asks for a new model response for this request only.
+// A failed refresh leaves the last successful answer intact.
+func WithFreshTranslation(ctx context.Context) context.Context {
+	return context.WithValue(ctx, freshTranslationKey{}, true)
+}
+
+func IsFreshTranslation(ctx context.Context) bool {
+	return ctx.Value(freshTranslationKey{}) == true
+}
+
+func cachedTranslation(ctx context.Context, key [32]byte) (memoEntry, bool) {
+	if IsFreshTranslation(ctx) {
+		return memoEntry{}, false
+	}
+	return recentTranslations.get(key, time.Now())
+}
 
 type memoEntry struct {
 	key       [32]byte
@@ -55,6 +75,13 @@ func (m *translationMemo) put(key [32]byte, text string, direction Direction, no
 	}
 	m.Lock()
 	defer m.Unlock()
-	m.entries[m.next] = memoEntry{key: key, text: text, direction: direction, expires: now.Add(10 * time.Minute)}
+	entry := memoEntry{key: key, text: text, direction: direction, expires: now.Add(10 * time.Minute)}
+	for i, old := range m.entries {
+		if old.text != "" && old.key == key {
+			m.entries[i] = entry
+			return
+		}
+	}
+	m.entries[m.next] = entry
 	m.next = (m.next + 1) % len(m.entries)
 }

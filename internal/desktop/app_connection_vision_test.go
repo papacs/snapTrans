@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	_ "image/png"
 	"net/http"
@@ -22,8 +23,8 @@ func TestVisionConnectionTestUsesSyntheticImageAndValidatesAnswer(t *testing.T) 
 			var request openai.ChatCompletionRequest
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_ = json.NewDecoder(r.Body).Decode(&request)
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": answer}}}})
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", answer)
 			}))
 			defer server.Close()
 			cfg := config.Default()
@@ -34,8 +35,11 @@ func TestVisionConnectionTestUsesSyntheticImageAndValidatesAnswer(t *testing.T) 
 			} else {
 				require.ErrorContains(t, err, "image")
 			}
-			require.Len(t, request.Messages[0].MultiContent, 2)
-			probe := request.Messages[0].MultiContent[1].ImageURL.URL
+			require.True(t, request.Stream)
+			require.Len(t, request.Messages, 2)
+			require.Equal(t, "user", request.Messages[1].Role)
+			require.Len(t, request.Messages[1].MultiContent, 2)
+			probe := request.Messages[1].MultiContent[1].ImageURL.URL
 			raw, decodeErr := base64.StdEncoding.DecodeString(strings.SplitN(probe, ",", 2)[1])
 			require.NoError(t, decodeErr)
 			img, _, decodeErr := image.Decode(bytes.NewReader(raw))

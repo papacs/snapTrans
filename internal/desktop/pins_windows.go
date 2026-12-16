@@ -72,14 +72,22 @@ func showNativePin(img image.Image, x, y int) error {
 				p.pixels[i+3] = 255
 			}
 		}
-		hwnd := win.CreateWindowEx(win.WS_EX_TOPMOST|win.WS_EX_TOOLWINDOW|win.WS_EX_LAYERED, pinClassName, mustPinUTF16("snapTrans · 贴钉 / Pin"), win.WS_POPUP|win.WS_BORDER, int32(x), int32(y), int32(min(p.width, 900)), int32(min(p.height, 700)), 0, 0, 0, nil)
+		// Select the screen by the capture origin, even when a large image
+		// would initially overlap a neighbouring monitor.
+		area := monitorWorkArea(image.Rect(x, y, x+1, y+1))
+		initial := fitPinRect(x, y, p.width, p.height, area)
+		if initial.Empty() {
+			ready <- errors.New("could not locate the pin display")
+			return
+		}
+		hwnd := win.CreateWindowEx(win.WS_EX_TOPMOST|win.WS_EX_TOOLWINDOW|win.WS_EX_LAYERED, pinClassName, mustPinUTF16("snapTrans · 贴钉 / Pin"), win.WS_POPUP, int32(initial.Min.X), int32(initial.Min.Y), int32(initial.Dx()), int32(initial.Dy()), 0, 0, 0, nil)
 		if hwnd == 0 {
 			ready <- errors.New("could not create pin window")
 			return
 		}
 		pinWindows.Store(hwnd, p)
 		pinSetAlpha.Call(uintptr(hwnd), 0, 255, 2)
-		resizePin(hwnd, x, y, p.width, p.height)
+		setPinBounds(hwnd, initial)
 		win.ShowWindow(hwnd, win.SW_SHOWNOACTIVATE)
 		ready <- nil
 		var msg win.MSG
@@ -90,16 +98,19 @@ func showNativePin(img image.Image, x, y int) error {
 	}()
 	return <-ready
 }
-func resizePin(hwnd win.HWND, x, y, w, h int) {
-	monitor := win.MonitorFromWindow(hwnd, win.MONITOR_DEFAULTTONEAREST)
-	info := win.MONITORINFO{CbSize: uint32(unsafe.Sizeof(win.MONITORINFO{}))}
-	if win.GetMonitorInfo(monitor, &info) {
-		rect := fitPinRect(x, y, w, h, image.Rect(int(info.RcWork.Left), int(info.RcWork.Top), int(info.RcWork.Right), int(info.RcWork.Bottom)))
-		x, y, w, h = rect.Min.X, rect.Min.Y, rect.Dx(), rect.Dy()
+func setPinBounds(hwnd win.HWND, rect image.Rectangle) {
+	if rect.Empty() || rect == windowBounds(hwnd) {
+		return
 	}
-	win.SetWindowPos(hwnd, win.HWND_TOPMOST, int32(x), int32(y), int32(max(1, w)), int32(max(1, h)), win.SWP_NOACTIVATE)
+	win.SetWindowPos(hwnd, win.HWND_TOPMOST, int32(rect.Min.X), int32(rect.Min.Y), int32(rect.Dx()), int32(rect.Dy()), win.SWP_NOACTIVATE)
 	win.InvalidateRect(hwnd, nil, false)
 }
+
+func keepPinVisible(hwnd win.HWND, requested image.Rectangle) {
+	work := monitorWorkArea(requested)
+	setPinBounds(hwnd, fitPinRect(requested.Min.X, requested.Min.Y, requested.Dx(), requested.Dy(), work))
+}
+
 func pinWindowProc(hwnd win.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 	value, ok := pinWindows.Load(hwnd)
 	if !ok {
@@ -133,15 +144,13 @@ func pinWindowProc(hwnd win.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 			p.alpha = max(64, min(255, p.alpha+change))
 			pinSetAlpha.Call(uintptr(hwnd), 0, uintptr(p.alpha), 2)
 		} else {
-			var r win.RECT
-			win.GetWindowRect(hwnd, &r)
-			factor := 1.1
-			if delta < 0 {
-				factor = 1 / 1.1
+			bounds := windowBounds(hwnd)
+			cursor := image.Pt(int(int16(lParam)), int(int16(lParam>>16)))
+			target := bounds
+			if cursor.In(bounds) {
+				target = image.Rectangle{Min: cursor, Max: cursor.Add(image.Pt(1, 1))}
 			}
-			w := max(40, int(float64(r.Right-r.Left)*factor))
-			h := max(24, int(float64(w)*float64(p.height)/float64(p.width)))
-			resizePin(hwnd, int(r.Left), int(r.Top), w, h)
+			setPinBounds(hwnd, pinZoomRect(bounds, monitorWorkArea(target), image.Pt(p.width, p.height), cursor, delta > 0))
 		}
 		return 0
 	case win.WM_RBUTTONUP:
@@ -163,9 +172,8 @@ func pinWindowProc(hwnd win.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 		case 1:
 			win.SetWindowLong(hwnd, win.GWL_EXSTYLE, win.GetWindowLong(hwnd, win.GWL_EXSTYLE)|win.WS_EX_TRANSPARENT)
 		case 2:
-			var r win.RECT
-			win.GetWindowRect(hwnd, &r)
-			resizePin(hwnd, int(r.Left), int(r.Top), p.width, p.height)
+			r := windowBounds(hwnd)
+			setPinBounds(hwnd, fitPinRect(r.Min.X, r.Min.Y, p.width, p.height, monitorWorkArea(r)))
 		case 3:
 			win.DestroyWindow(hwnd)
 		}
@@ -174,13 +182,18 @@ func pinWindowProc(hwnd win.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 		win.SetWindowLong(hwnd, win.GWL_EXSTYLE, win.GetWindowLong(hwnd, win.GWL_EXSTYLE)&^win.WS_EX_TRANSPARENT)
 		p.alpha = 255
 		pinSetAlpha.Call(uintptr(hwnd), 0, 255, 2)
-		var r win.RECT
-		win.GetWindowRect(hwnd, &r)
-		resizePin(hwnd, int(r.Left), int(r.Top), int(r.Right-r.Left), int(r.Bottom-r.Top))
+		keepPinVisible(hwnd, windowBounds(hwnd))
 		return 0
-	case 0x02E0: // WM_DPICHANGED: use the monitor's suggested physical bounds.
+	case win.WM_DISPLAYCHANGE:
+		keepPinVisible(hwnd, windowBounds(hwnd))
+		return 0
+	case win.WM_DPICHANGED:
+		// MonitorFromWindow can still refer to the old monitor during a move.
+		// Select the destination using the suggested rectangle instead.
 		if r, ok := readPinSuggestedRect(lParam); ok {
-			resizePin(hwnd, int(r.Left), int(r.Top), int(r.Right-r.Left), int(r.Bottom-r.Top))
+			target := image.Rect(int(r.Left), int(r.Top), int(r.Right), int(r.Bottom))
+			size := scaledPinSize(image.Pt(p.width, p.height), target.Size())
+			keepPinVisible(hwnd, image.Rectangle{Min: target.Min, Max: target.Min.Add(size)})
 		}
 		return 0
 	case win.WM_KEYDOWN:

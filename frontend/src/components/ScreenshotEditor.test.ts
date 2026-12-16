@@ -7,6 +7,7 @@ import type { OCRResultPayload } from "../services/backend";
 const mocks = vi.hoisted(() => ({
   extract: vi.fn(async (_image: string): Promise<OCRResultPayload> => ({ text: "Original text", blocks: [] })),
   copy: vi.fn(async (_text: string) => {}),
+  show: vi.fn(async () => true),
   beginScroll: vi.fn(async () => ({frames:1,width:440,height:290})),
   finishScroll: vi.fn(async () => ({image:"data:image/png;base64,scroll",width:440,height:580})),
 }));
@@ -16,7 +17,7 @@ vi.mock("../services/backend", () => ({
   beginScrollingScreenshot: mocks.beginScroll,
   cancelScrollingScreenshot: vi.fn(),
   finishScrollingScreenshot: mocks.finishScroll,
-  showCaptureWindow: vi.fn(),
+  showCaptureWindow: mocks.show,
   onBackendEvent: vi.fn(() => () => {}),
   stepScrollingScreenshot: vi.fn(),
 }));
@@ -25,6 +26,7 @@ enableAutoUnmount(afterEach);
 beforeEach(() => {
   mocks.extract.mockReset();
   mocks.copy.mockClear();
+  mocks.show.mockClear();
   mocks.beginScroll.mockReset().mockResolvedValue({frames:1,width:440,height:290});
   mocks.finishScroll.mockReset().mockResolvedValue({image:"data:image/png;base64,scroll",width:440,height:580});
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
@@ -47,8 +49,9 @@ function editor() {
   return mount(ScreenshotEditor, {
     props: {
       sourceCanvas,
-      capture: { image: "data:image/png;base64,capture", width: 800, height: 600, mode: "screenshot" },
+      capture: { image: "data:image/png;base64,capture", captureId: 43, width: 800, height: 600, mode: "screenshot" },
       rect: { x: 80, y: 70, width: 440, height: 290 },
+      imageRect: { x: 80, y: 70, width: 440, height: 290 },
       locale: "en",
     },
     global: { stubs: { ExtensionWorkbench: true } },
@@ -91,6 +94,7 @@ describe("screenshot canvas lifecycle and shortcuts", () => {
     expect(observer.unobserve).toHaveBeenCalledWith(oldToolbar);
     expect(observer.observe).toHaveBeenCalledWith(wrapper.get('[data-testid="screenshot-toolbar"]').element);
     expect(wrapper.text()).toContain("SCROLL_RECOVERY");
+    expect(mocks.show).toHaveBeenCalledExactlyOnceWith(43);
     await wrapper.get('[data-testid="screenshot-complete"]').trigger("click");
     expect(wrapper.emitted("complete")).toEqual([["data:image/png;base64,440x290"]]);
   });

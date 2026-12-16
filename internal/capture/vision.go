@@ -2,6 +2,7 @@ package capture
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"image"
@@ -13,6 +14,13 @@ import (
 // EncodeVisionCrop keeps the physical selection and avoids OCR upscaling.
 // Bound the long edge and JPEG payload to reduce upload and vision prefill.
 func EncodeVisionCrop(frame image.Image, rect image.Rectangle) (string, error) {
+	return EncodeVisionCropContext(context.Background(), frame, rect)
+}
+
+func EncodeVisionCropContext(ctx context.Context, frame image.Image, rect image.Rectangle) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if frame == nil {
 		return "", errors.New("no screenshot is available")
 	}
@@ -24,11 +32,14 @@ func EncodeVisionCrop(frame image.Image, rect image.Rectangle) (string, error) {
 	target := image.NewRGBA(image.Rect(0, 0, maxInt(1, int(math.Round(float64(rect.Dx())*ratio))), maxInt(1, int(math.Round(float64(rect.Dy())*ratio)))))
 	if ratio == 1 {
 		draw.Draw(target, target.Bounds(), frame, rect.Min, draw.Src)
-	} else {
-		scaleBilinear(target, frame, rect)
+	} else if err := scaleBilinear(ctx, target, frame, rect); err != nil {
+		return "", err
 	}
 	var encoded bytes.Buffer
-	if err := jpeg.Encode(&encoded, target, &jpeg.Options{Quality: 90}); err != nil {
+	if err := jpeg.Encode(contextWriter{ctx: ctx, writer: &encoded}, target, &jpeg.Options{Quality: 90}); err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(encoded.Bytes()), nil

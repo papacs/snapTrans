@@ -54,9 +54,10 @@ func TestImageReplyBypassesUnavailableOCR(t *testing.T) {
 	app.cfg.DirectImageInput = true
 	app.cfg.APIKey, app.cfg.BaseURL = "test", server.URL
 	app.cfg.RapidOCRPath = "missing-ocr.exe"
+	app.captureEpoch = 16
 	app.frame = image.NewRGBA(image.Rect(0, 0, 100, 80))
 	t.Cleanup(app.cancelTextAction)
-	require.NoError(t, app.StartTextAction(TextActionRequest{ID: "image-reply", Action: "reply", Region: &TranslateRegionRequest{Width: 100, Height: 80}}))
+	require.NoError(t, app.StartTextAction(TextActionRequest{ID: "image-reply", Action: "reply", Region: &TranslateRegionRequest{CaptureID: 16, Width: 100, Height: 80}}))
 	select {
 	case request := <-requests:
 		require.Empty(t, request.Messages[1].Content)

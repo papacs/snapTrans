@@ -8,6 +8,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMissingPrimaryRecoveryPolicy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data.json")
+	valid := []byte(`[1]`)
+	require.NoError(t, os.WriteFile(path+".bak", valid, 0600))
+	_, err := ReadExistingValidated(path, nil)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NoFileExists(t, path)
+	got, err := Read(path)
+	require.NoError(t, err)
+	require.Equal(t, valid, got)
+	require.FileExists(t, path)
+}
+
 func TestFailedBackupWriteLeavesLiveFileAndNoTemporaryFiles(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	previous := []byte(`{"model":"working"}`)

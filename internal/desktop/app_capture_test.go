@@ -118,18 +118,43 @@ func TestSettingsHidesCaptureBeforePreparingCompactWindow(t *testing.T) {
 func TestCaptureWindowPreparationIsReusedOnSameDisplay(t *testing.T) {
 	app := NewApp(nil)
 
-	require.True(t, app.shouldPrepareCaptureWindow(0, 0))
-	require.False(t, app.shouldPrepareCaptureWindow(0, 0))
-	require.True(t, app.shouldPrepareCaptureWindow(1920, 0))
-	require.False(t, app.shouldPrepareCaptureWindow(1920, 0))
+	for _, target := range []captureDisplay{
+		{0, 0, 1920, 1080, 1},
+		{0, 0, 1920, 1080, 1.25},
+		{0, 0, 2560, 1440, 1.25},
+		{-2560, -360, 2560, 1440, 1.5},
+		{0, -1920, 1080, 1920, 1.75},
+		{0, 0, 1920, 1080, 1},
+	} {
+		require.True(t, app.shouldPrepareCaptureWindow(target), "change to %+v", target)
+		require.False(t, app.shouldPrepareCaptureWindow(target), "reuse %+v", target)
+	}
+}
+
+func TestPublishScreenshotBindsSelectionToFullDisplayGeometry(t *testing.T) {
+	app := NewApp(nil)
+	_, epoch, started := app.beginCapture()
+	require.True(t, started)
+	app.publishCapture(capture.Result{
+		OriginX: -2256, OriginY: -424, Width: 2256, Height: 1504,
+		Displays: []capture.Display{{Width: 1289, Height: 859, Scale: 1.75}},
+		Frame:    solidTestFrame(32, 32),
+	}, "screenshot", epoch, "", app.captureStartedAt)
+	app.finishCapture(epoch)
+	require.Equal(t, captureDisplay{-2256, -424, 2256, 1504, 1.75}, app.captureDisplay)
+	require.True(t, app.scrollRegionCurrentLocked(ScrollCaptureRequest{
+		CaptureID: epoch, X: -2256, Y: -424, Width: 2256, Height: 1504,
+	}))
+	require.NoError(t, app.HideWindow())
+	require.False(t, app.captureWindowCurrentLocked(epoch))
 }
 
 func TestCaptureWindowPreparationIsInvalidatedForSettings(t *testing.T) {
 	app := NewApp(nil)
 
-	require.True(t, app.shouldPrepareCaptureWindow(0, 0))
+	require.True(t, app.shouldPrepareCaptureWindow(captureDisplay{0, 0, 1920, 1080, 1}))
 	app.invalidateCaptureWindowPreparation()
-	require.True(t, app.shouldPrepareCaptureWindow(0, 0))
+	require.True(t, app.shouldPrepareCaptureWindow(captureDisplay{0, 0, 1920, 1080, 1}))
 }
 
 func TestSettingsRequestWaitsForFrontendReady(t *testing.T) {
@@ -192,11 +217,11 @@ func TestTranslateRegionRequiresCapturedFrame(t *testing.T) {
 
 func TestTranslateRegionClipsToFrameBounds(t *testing.T) {
 	frame := solidTestFrame(400, 300)
-	cropped, rect, err := cropTranslationRegion(frame, TranslateRegionRequest{X: 350, Y: 0, Width: 200, Height: 300})
+	cropped, rect, err := cropTranslationRegion(context.Background(), frame, TranslateRegionRequest{X: 350, Y: 0, Width: 200, Height: 300})
 	require.NoError(t, err)
 	require.Equal(t, image.Rect(350, 0, 400, 300), rect)
 	require.Equal(t, image.Rect(0, 0, 100, 600), cropped.Bounds())
-	_, _, err = cropTranslationRegion(frame, TranslateRegionRequest{X: 500, Y: 500, Width: 100, Height: 100})
+	_, _, err = cropTranslationRegion(context.Background(), frame, TranslateRegionRequest{X: 500, Y: 500, Width: 100, Height: 100})
 	require.ErrorContains(t, err, "outside the captured frame")
 }
 
