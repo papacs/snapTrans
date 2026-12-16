@@ -11,17 +11,17 @@ const copy = computed(() => props.locale === "en" ? {
   help: "Use your local Codex ChatGPT sign-in and subscription. Codex manages credentials and refreshes them automatically.",
   path: "Codex path (optional)", pathHelp: "Leave blank to detect the desktop Codex runtime, then the CLI on PATH. You can also enter the full path to codex.exe. CLI install: npm install -g @openai/codex.",
   refresh: "Detect login & models", loading: "Detecting…", login: "Sign in with ChatGPT", signingIn: "Complete sign-in in your browser…",
-  cancel: "Cancel sign-in", connected: "Subscription connected", missing: "No ChatGPT sign-in. Sign in here or run codex login, then detect again.",
+  cancel: "Cancel sign-in", connected: "Signed in to ChatGPT", missing: "No ChatGPT sign-in. Sign in here or run codex login, then detect again.",
   default: "Use the account's default model", modelHelp: "Choose an available model or enter its exact ID. Leaving this blank uses the default returned by Codex.",
-  note: "Sign-in is shared with your local Codex CLI. Saving selects this connection for translation and text actions.",
+  note: "Sign-in is shared with your local Codex CLI. Use Test connection below to verify that the model responds.",
 } : {
   provider: "模型接入方式", api: "API 密钥 · OpenAI 兼容接口", codex: "本地 Codex · ChatGPT 订阅",
   help: "复用本机 Codex 的 ChatGPT 登录与订阅额度，由 Codex 管理凭据和自动续期。",
   path: "Codex 路径（可选）", pathHelp: "留空优先检测桌面版 Codex，再从 PATH 检测 CLI；也可填写 codex.exe 的完整路径。CLI 安装命令：npm install -g @openai/codex。",
   refresh: "检测登录与模型", loading: "正在检测…", login: "登录 ChatGPT 订阅", signingIn: "请在浏览器完成授权…",
-  cancel: "取消授权", connected: "订阅已接入", missing: "尚未通过 ChatGPT 登录。可在此授权，或运行 codex login 后重新检测。",
+  cancel: "取消授权", connected: "已登录 ChatGPT", missing: "尚未通过 ChatGPT 登录。可在此授权，或运行 codex login 后重新检测。",
   default: "使用账号默认模型", modelHelp: "可选择可用模型或填写完整模型 ID；留空使用 Codex 返回的默认模型。",
-  note: "授权与本机 Codex CLI 共享。保存后，翻译和文字扩展功能均使用此接入方式。",
+  note: "登录状态与本机 Codex CLI 共享。点击下方「测试连接」可验证模型能否返回结果。",
 });
 const status = ref<CodexStatus | null>(null);
 const error = ref("");

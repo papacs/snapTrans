@@ -63,7 +63,8 @@ describe("model settings", () => {
     await wrapper.get('[data-testid="model-provider"]').setValue("codex");
     await flushPromises();
     expect(wrapper.find('input[type="url"]').exists()).toBe(false);
-    expect(wrapper.get('[data-testid="codex-status"]').text()).toContain("订阅已接入");
+    expect(wrapper.get('[data-testid="codex-status"]').text()).toContain("已登录 ChatGPT");
+    expect(wrapper.text()).toContain("点击下方「测试连接」");
     expect(wrapper.get("datalist option").attributes("value")).toBe("available-model");
     await wrapper.get('[data-testid="codex-model"]').setValue("available-model");
     await wrapper.get('[data-testid="model-provider"]').setValue("openai-compatible");
@@ -82,7 +83,7 @@ describe("model settings", () => {
     await flushPromises();
     expect(loginCodex).toHaveBeenCalledWith(config.codexPath);
     expect(getCodexStatus).toHaveBeenLastCalledWith(config.codexPath);
-    expect(wrapper.text()).toContain("Subscription connected");
+    expect(wrapper.text()).toContain("Signed in to ChatGPT");
   });
 
   it("discards a detection result when its path has changed", async () => {

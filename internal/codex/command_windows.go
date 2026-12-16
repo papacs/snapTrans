@@ -15,6 +15,9 @@ import (
 
 func configureCommand(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	if proxy := windowsLoopbackProxy(); proxy != "" {
+		cmd.Env = withCodexProxy(cmd.Environ(), proxy)
+	}
 }
 
 func resolveExecutable(path string) (string, error) {
