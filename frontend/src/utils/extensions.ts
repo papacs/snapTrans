@@ -106,7 +106,7 @@ export function libraryMarkdown(entries: HistoryEntry[]): string {
           "\n\n" +
           quote(e.source) +
           "\n\n" +
-          quote(readableTranslation(e.translation)) +
+          quote(readableTranslation(e.translation, e.kind === "learning" ? "" : e.source)) +
           (e.example ? "\n\n" + quote(e.example) : ""),
       )
       .join("\n\n---\n\n")

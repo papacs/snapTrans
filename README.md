@@ -129,6 +129,9 @@ snapTrans 将“截图、识别、翻译、阅读”压缩成一次自然的鼠�
 - Windows 系统托盘：`Capture`、`Screenshot`、`Settings`、`Quit`
 - RapidOCR 在框选时预热，空闲后释放内存。识别进程异常断开时会在原超时时限内重试一次。
 - 启动时并行校验随包引擎与模型。中大选区根据画面内容选择无损压缩，减少文字截图在本机的传输量。
+- 默认中英文 OCR 可还原部分 Windows ClearType 极小字，增强渐变和明暗波纹背景上的低对比度文字，并跳过大选区的纯色留白。可减轻部分照片明暗交界处的小字漏读，以及 Excel 重复绿色角标对金额的干扰。识别不清时最多额外在本机识别一次。金额、日期、编号等重要内容请对照原图确认。
+- 流式译文逐行覆盖，保留未译行、独立金额、日期和编号。在可识别的表格边框内，译文尽量沿用原列的对齐方式和字号。长段落先在原列换行，空间不足时可向下、向右利用空白，仍有省略时可打开“完整译文”。
+- 能逐行对应原文时，应用会核对译文中的金额、日期、时间和长编号。数字不一致时，画面保留原图，完整译文和复制文本保留该行 OCR 原文，并在工具栏提示。不同的数字格式也可能触发保留。直接看图没有可比对的 OCR 行。
 - 自带引擎的单次与常驻识别均通过管道传图，避免中文、特殊字符临时路径导致识别失败
 - 自带 RapidOCR 使用经过校验的缓存模型副本启用 CPU 推理优化，保留分辨率与文字方向检测；自定义引擎、模型或缓存不可用时沿用原调用方式，不修改原文件
 - 最近 50 条翻译历史
@@ -185,7 +188,7 @@ snapTrans 将“截图、识别、翻译、阅读”压缩成一次自然的鼠�
 
 ### 下载发布版
 
-> 当前源码为 **v0.3.0-preview.10**。GitHub 稳定版 v0.2.1 尚未包含泰语、直接看图、Codex 和原选区重新翻译。下载前请核对对应版本的发布说明。
+> 当前源码为 **v0.3.0-preview.21**。GitHub 稳定版 v0.2.1 尚未包含泰语、直接看图、Codex 和原选区重新翻译。下载前请核对对应版本的发布说明。
 
 从 [GitHub Releases](https://github.com/papacs/snapTrans/releases) 下载最新的
 `snapTrans-vX.Y.Z-windows-x64.zip` 并完整解压。发布包已经包含 RapidOCR-json
@@ -387,7 +390,7 @@ RapidOCR-json v0.2.0 和模型，输出到 `build/bin/RapidOCR-json_v0.2.0/`。
 ```
 
 分发时请保留 `snapTrans.exe` 同级的整个 OCR 文件夹，或运行
-`.\scripts\package-release.ps1 -Version 0.3.0-preview.10 -ExecutableName snapTrans-preview.exe -OutputDirectory dist/preview` 生成包含依赖的 ZIP。
+`.\scripts\package-release.ps1 -Version 0.3.0-preview.21 -ExecutableName snapTrans-preview.exe -OutputDirectory dist/preview` 生成包含依赖的 ZIP。
 OCR 二进制、模型和下载缓存均不提交到源码仓库。
 
 ## ✅ 质量验证

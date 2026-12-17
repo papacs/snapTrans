@@ -23,6 +23,8 @@ func (a *App) lifetimeContextLocked() context.Context {
 }
 
 func (a *App) startCaptureContextLocked() {
+	a.pendingCapture = nil
+	a.settingsPending = false
 	if a.captureCancel != nil {
 		a.captureCancel()
 	}

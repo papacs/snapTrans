@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  blankSpaceAfter,
+  overlayPalette,
 	clampPointToBounds,
 	fitTranslationFontSize,
 	fontSizeForOCRBlock,
@@ -325,6 +327,74 @@ describe("translationPaletteForColor", () => {
 });
 
 describe("sampleCanvasColors", () => {
+  it("keeps a right-aligned label against the inside of a ruled cell", () => {
+    const width = 120, height = 28;
+    const data = new Uint8ClampedArray(width * height * 4).fill(255);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        if (x === width - 1 || y === height - 1 || (y >= 8 && y < 20 && x >= 82 && x < 110)) {
+          data.set([20, 35, 52, 255], (y * width + x) * 4);
+        }
+      }
+    }
+    const canvas = {
+      width, height, getBoundingClientRect: () => ({ width, height, left: 0, top: 0 }),
+      getContext: () => ({ getImageData: () => ({ width, height, data }) }),
+    } as unknown as HTMLCanvasElement;
+    const { insets } = sampleCanvasColors(canvas, {x: 0, y: 0, width, height});
+    expect(insets).toMatchObject({ align: "right", right: 9, bottom: 1, inkHeight: 12 });
+  });
+  it.each([1, 1.25, 1.5, 1.75, 2])("finds dark table edges at %sx and ignores short strokes", (dpi) => {
+    const rect = { x: 0, y: 0, width: 80, height: 20 };
+    const width = rect.width * dpi, height = rect.height * dpi;
+    const data = new Uint8ClampedArray(width * height * 4);
+    const canvas = {
+      width, height, getBoundingClientRect: () => ({ ...rect, left: 0, top: 0 }),
+      getContext: () => ({ getImageData: () => ({ width, height, data }) }),
+    } as unknown as HTMLCanvasElement;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const line = x === 0 || x === width - 1 || y === height - 1;
+        const stroke = y === 1 && x > 4 && x < width / 2;
+        data.set(line ? [78, 87, 105, 255] : stroke ? [228, 228, 228, 255] : [25, 29, 36, 255], 4 * (y * width + x));
+      }
+    }
+    expect(sampleCanvasColors(canvas, rect).insets).toEqual({ left: 1, right: 1, top: 0, bottom: 1 });
+  });
+  it("keeps legible colors and rejects weak or equally bright foreground pixels", () => {
+    const gray = (v: number) => ({red:v, green:v, blue:v, luminance:v/255});
+    expect(overlayPalette(gray(250), gray(210)).color).toBe("#0f172a");
+    expect(overlayPalette(gray(120), gray(152)).color).toBe("#000000");
+    expect(overlayPalette(gray(24), gray(229)).color).toBe("rgb(229, 229, 229)");
+    expect(overlayPalette(gray(230), {red: 255, green: 210, blue: 50, luminance: .8}).color).toBe("#0f172a");
+  });
+
+  it("stops before icons and separators in CSS coordinates at mixed scaling", () => {
+    const bg = { red: 255, green: 255, blue: 255, luminance: 1 };
+    const rect = { x: 10, y: 5, width: 20, height: 10 };
+    for (const dpi of [1, 1.25, 1.5, 1.75, 2]) {
+      const width = 20 * dpi, height = 24 * dpi;
+      const data = new Uint8ClampedArray(width * height * 4).fill(255);
+      const canvas = {
+        width: 100 * dpi, height: 100 * dpi,
+        getBoundingClientRect: () => ({left: 0, top: 0, width: 100, height: 100}),
+        getContext: () => ({ getImageData: () => ({ data, width, height }) }),
+      } as unknown as HTMLCanvasElement;
+      expect(blankSpaceAfter(canvas, rect, 24, bg, "below")).toBe(24);
+      expect(blankSpaceAfter(canvas, rect, 20, bg, "right")).toBe(20);
+      data[16*dpi * 4] = 0;
+      data[((height - 1) * width + 8*dpi) * 4] = 249;
+      expect(blankSpaceAfter(canvas, rect, 20, bg, "right")).toBe(4);
+      data.fill(255);
+      data[12*dpi * width * 4] = 0;
+      expect(blankSpaceAfter(canvas, rect, 24, bg, "below")).toBe(11);
+      data[3] = 0;
+      expect(blankSpaceAfter(canvas, rect, 24, bg, "below")).toBe(0);
+      expect(blankSpaceAfter(canvas, rect, 20, bg, "right")).toBe(0);
+    }
+    expect(blankSpaceAfter(null, rect, 24, bg, "below")).toBe(0);
+  });
+
   it("reads one rectangle and keeps the previous sorted medians and foreground", () => {
     // Include odd/even populations, ties, and alpha values on both sides of 5%.
     for (const size of [1, 2, 5, 7, 19, 64, 513, 4096]) {

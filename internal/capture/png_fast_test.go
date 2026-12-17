@@ -37,6 +37,15 @@ func TestScreenshotPNGPreservesOpaqueSubimagePixels(t *testing.T) {
 	}
 }
 
+func TestRepeatedScanlineClearsPriorFilterOutput(t *testing.T) {
+	source := []byte{19, 12, 8, 255, 3, 5, 7, 255}
+	row := bytes.Repeat([]byte{0xff}, 7)
+	filterScreenshotRow(row, source, bytes.Clone(source), true)
+	require.Equal(t, []byte{2, 0, 0, 0, 0, 0, 0}, row)
+	filterScreenshotRow(row, source, source, false)
+	require.Equal(t, []byte{0, 19, 12, 8, 3, 5, 7}, row)
+}
+
 func TestScreenshotPNGHandlesNarrowRows(t *testing.T) {
 	for _, size := range []image.Point{image.Pt(1, 1), image.Pt(1, 40), image.Pt(43, 1)} {
 		frame := solidFrame(size.X, size.Y, color.RGBA{R: 19, G: 71, B: 123, A: 255})

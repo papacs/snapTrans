@@ -34,6 +34,7 @@ func (a *App) invalidateCaptureRequest() {
 }
 
 func (a *App) invalidateCaptureRequestLocked() {
+	a.pendingCapture = nil
 	a.captureEpoch++
 	a.captureInFlight = false
 	a.captureMode = ""

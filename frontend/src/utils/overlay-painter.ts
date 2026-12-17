@@ -43,7 +43,9 @@ export function paintTranslationOverlay(
     context.fillRect(rect.x, rect.y, rect.width, block.height);
     context.font = "400 " + block.fontSize + "px " + OVERLAY_FONT_FAMILY;
     context.fillStyle = block.foreground;
-    context.textAlign = block.kind === "label" ? "center" : "left";
+    const align = block.align ?? (block.kind === "label" ? "center" : "left");
+    context.textAlign = align;
+    const offset = align === "center" ? rect.width / 2 : align === "right" ? rect.width : 0;
     context.textBaseline = "middle";
     const top =
       rect.y +
@@ -56,10 +58,7 @@ export function paintTranslationOverlay(
     block.lines.forEach((line, index) => {
       context.fillText(
         line,
-        rect.x +
-          (block.kind === "label"
-            ? rect.width / 2
-            : 1 + (index > 0 ? block.indent : 0)),
+        rect.x + offset + (block.kind === "prose" ? 1 + (index > 0 ? block.indent : 0) : 0),
         top + block.lineHeight * (index + 0.5),
       );
     });

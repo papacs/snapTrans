@@ -114,6 +114,12 @@ func filterScreenshotRow(row, source, previous []byte, compressed bool) {
 	if compressed {
 		row[0] = 1 // Sub works for text and horizontal color gradients.
 		if len(previous) != 0 {
+			// The PNG Up filter encodes an identical row as all zeroes.
+			if bytes.Equal(source, previous) {
+				row[0] = 2
+				clear(row[1:])
+				return
+			}
 			subScore, upScore := 0, 0
 			step := maxInt(1, len(source)/4/64) * 4
 			for x := 4; x < len(source); x += step {

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -62,10 +61,11 @@ type sentinelPayload struct {
 }
 
 type App struct {
-	ctx          context.Context
-	lifetimeCtx  context.Context
-	lifetimeStop context.CancelFunc
-	trayIcon     []byte
+	ctx           context.Context
+	windowStarted time.Time // immutable once Wails starts
+	lifetimeCtx   context.Context
+	lifetimeStop  context.CancelFunc
+	trayIcon      []byte
 
 	configStore  *config.Store
 	historyStore *history.Store
@@ -113,6 +113,7 @@ type App struct {
 	selectedText     *capture.SelectedText
 	windowVisible    bool
 	frontendReady    bool
+	pendingCapture   *capture.Result
 	settingsPending  bool
 	capturePrepared  bool
 	preparedDisplay  captureDisplay
@@ -141,15 +142,13 @@ func (a *App) startup(ctx context.Context, loadErr error) {
 		return
 	}
 	a.historyStore = history.NewStore(filepath.Join(filepath.Dir(store.Path), "history.json"), 50)
-	a.log = logfile.NewLogger(filepath.Join(filepath.Dir(store.Path), "logs", "snaptrans.log"), 0)
-	slog.SetDefault(slog.New(slog.NewTextHandler(a.log, nil)))
 	if loadErr != nil {
 		a.emitError("config", loadErr, 0)
 	}
 	a.mu.Lock()
 	cfg := a.cfg
 	a.mu.Unlock()
-	a.log.Infof("snapTrans started version=%s low_memory_mode=%t", buildVersion(), cfg.LowMemoryMode)
+	a.log.Infof("snapTrans started version=%s low_memory_mode=%t window_startup_ms=%d", buildVersion(), cfg.LowMemoryMode, a.windowElapsedMS())
 
 	if err := a.registerShortcut(cfg.ShortcutKey); err != nil {
 		a.emitError("config", err, 0)
@@ -161,13 +160,13 @@ func (a *App) startup(ctx context.Context, loadErr error) {
 		a.emitError("config", err, 0)
 	}
 
-	a.syncOCRWorker(cfg)
 	a.prewarmTranslationConnection()
 	a.startTray()
 }
 
 func (a *App) shutdown(_ context.Context) {
 	a.stopBackgroundWork()
+	a.closeOCRWorker()
 	a.CancelCodexLogin()
 	a.cancelTextAction()
 	closeAllPins()
@@ -200,10 +199,6 @@ func (a *App) shutdown(_ context.Context) {
 	}
 	unregisterScrollShortcuts(a.scrollShortcuts)
 	a.scrollShortcuts = nil
-	if a.ocrWorker != nil {
-		a.ocrWorker.Close()
-		a.ocrWorker = nil
-	}
 	if a.log != nil {
 		a.log.Infof("snapTrans stopped")
 	}
@@ -239,13 +234,20 @@ func (a *App) LoadConfig() (config.Config, error) {
 	return cfg, nil
 }
 
+func (a *App) windowElapsedMS() int64 {
+	if a.windowStarted.IsZero() {
+		return 0
+	}
+	return time.Since(a.windowStarted).Milliseconds()
+}
+
 // FrontendReady completes the startup handshake after Vue has registered all
 // backend event listeners. Any early settings request is delivered while the
 // native window is still hidden.
 func (a *App) FrontendReady() error {
 	openSettings := a.markFrontendReady()
 	if a.log != nil {
-		a.log.Infof("frontend ready pending_settings=%t", openSettings)
+		a.log.Infof("frontend ready pending_settings=%t frontend_ready_ms=%d", openSettings, a.windowElapsedMS())
 	}
 	if openSettings {
 		a.emitSettingsOpen()
@@ -257,6 +259,12 @@ func (a *App) markFrontendReady() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.frontendReady = true
+	if pending := a.pendingCapture; pending != nil {
+		a.pendingCapture = nil
+		if !a.shuttingDown && a.captureEpoch == pending.CaptureID {
+			a.emitCaptureLocked(*pending)
+		}
+	}
 	openSettings := a.settingsPending
 	a.settingsPending = false
 	return openSettings
@@ -1096,6 +1104,16 @@ func (a *App) publishCapture(result capture.Result, mode string, epoch uint64, n
 		)
 	}
 
+	// Keep the frozen frame from the actual shortcut. OnStartup can register
+	// hotkeys before Vue subscribes. Only queue the small event payload here.
+	if !a.frontendReady {
+		a.pendingCapture = &result
+		return
+	}
+	a.emitCaptureLocked(result)
+}
+
+func (a *App) emitCaptureLocked(result capture.Result) {
 	a.captureEmittedAt = time.Now()
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "capture-start", result)

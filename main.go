@@ -10,7 +10,6 @@ import (
 	"snaptrans/internal/desktop"
 	"snaptrans/internal/singleinstance"
 
-	"github.com/wailsapp/wails/v2"
 	"golang.org/x/sys/windows"
 )
 
@@ -47,7 +46,7 @@ func main() {
 
 	app := desktop.NewApp(trayIcon)
 
-	runErr := wails.Run(desktop.NewOptions(app, assets, store))
+	runErr := desktop.Run(app, assets, store)
 	if runErr != nil {
 		log.Fatal(runErr)
 	}

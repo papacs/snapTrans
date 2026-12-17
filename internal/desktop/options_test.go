@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,6 +10,7 @@ import (
 	"snaptrans/internal/config"
 
 	"github.com/stretchr/testify/require"
+	"github.com/wailsapp/wails/v2/pkg/options"
 )
 
 func TestLowMemoryRendererIsAppliedOnRestart(t *testing.T) {
@@ -39,4 +42,31 @@ func TestSharedWindowAllowsSettingsScreenshots(t *testing.T) {
 	require.Equal(t, uint8(255), appOptions.BackgroundColour.A)
 	require.NotNil(t, appOptions.AssetServer)
 	require.NotNil(t, appOptions.AssetServer.Handler)
+}
+
+func TestLaunchCleansUpWorkerIfWindowFails(t *testing.T) {
+	defer slog.SetDefault(slog.Default())
+	for _, mode := range []string{"bindings", "disabled", "persistent"} {
+		t.Run(mode, func(t *testing.T) {
+			a := NewApp(nil)
+			var store *config.Store
+			if mode != "bindings" {
+				store = config.NewStoreAt(filepath.Join(t.TempDir(), "config.json"), "")
+				cfg := config.Default()
+				cfg.PersistentOCR = mode == "persistent"
+				cfg.RapidOCRPath = filepath.Join(t.TempDir(), "missing.exe")
+				require.NoError(t, store.Save(cfg))
+			}
+			opts := NewOptions(a, nil, store)
+			require.Nil(t, a.ocrWorker)
+			failure := errors.New("window initialization failed")
+			err := a.run(opts, func(*options.App) error {
+				require.Equal(t, mode == "persistent", a.ocrWorker != nil)
+				return failure
+			})
+			require.ErrorIs(t, err, failure)
+			require.Nil(t, a.ocrWorker)
+			require.Error(t, a.lifetimeContext().Err())
+		})
+	}
 }

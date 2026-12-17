@@ -1,10 +1,13 @@
 package desktop
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"image"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -39,17 +42,61 @@ func cropTranslationRegion(ctx context.Context, frame image.Image, region Transl
 
 func regionCacheKey(ctx context.Context, cfg config.Config, crop *image.RGBA) (ocrCacheKey, error) {
 	key := ocrCacheKey{size: crop.Bounds().Size(), settings: workerSettings(cfg)}
-	h := sha256.New()
-	// A subimage retains its parent's stride. Skip the pixels outside the box.
-	for y := 0; y < key.size.Y; y++ {
-		if y%16 == 0 && ctx.Err() != nil {
-			return ocrCacheKey{}, ctx.Err()
-		}
-		start := y * crop.Stride
-		h.Write(crop.Pix[start : start+key.size.X*4])
+	if err := ctx.Err(); err != nil {
+		return ocrCacheKey{}, err
 	}
-	h.Sum(key.digest[:0])
+	const bands = 4
+	if key.size.X*key.size.Y < 1<<20 || key.size.Y < bands {
+		hashRegionRows(ctx, crop, 0, key.size.Y, key.digest[:])
+	} else {
+		// Keep the split deterministic even when GOMAXPROCS changes.
+		// Join every reader before the borrowed frame can be released.
+		var sums [bands * sha256.Size]byte
+		hashBand := func(i int) {
+			start, end := i*key.size.Y/bands, (i+1)*key.size.Y/bands
+			hashRegionRows(ctx, crop, start, end, sums[i*sha256.Size:(i+1)*sha256.Size])
+		}
+		var wg sync.WaitGroup
+		wg.Add(bands - 1)
+		for i := 1; i < bands; i++ {
+			go func() {
+				defer wg.Done()
+				hashBand(i)
+			}()
+		}
+		hashBand(0)
+		wg.Wait()
+		key.digest = sha256.Sum256(sums[:])
+	}
+	if err := ctx.Err(); err != nil {
+		return ocrCacheKey{}, err
+	}
 	return key, nil
+}
+
+// Hash each run of equal scanlines as its first row number and all RGBA
+// bytes. Dimensions are part of the key, so run lengths are unambiguous.
+// A subimage retains its parent's stride. Never include pixels outside it.
+func hashRegionRows(ctx context.Context, crop *image.RGBA, start, end int, dst []byte) {
+	h := sha256.New()
+	width := crop.Rect.Dx() * 4
+	var previous []byte
+	var index [8]byte
+	for y := start; y < end; y++ {
+		if (y-start)%16 == 0 && ctx.Err() != nil {
+			return
+		}
+		offset := y * crop.Stride
+		row := crop.Pix[offset : offset+width]
+		if bytes.Equal(previous, row) {
+			continue
+		}
+		binary.LittleEndian.PutUint64(index[:], uint64(y))
+		h.Write(index[:])
+		h.Write(row)
+		previous = row
+	}
+	h.Sum(dst[:0])
 }
 
 func (a *App) runRegionOCR(ctx context.Context, cfg config.Config, frame image.Image, region TranslateRegionRequest, generation int) (ocr.Result, error) {
@@ -68,21 +115,27 @@ func (a *App) runRegionOCR(ctx context.Context, cfg config.Config, frame image.I
 	if err != nil {
 		return ocr.Result{}, err
 	}
-	key, err := regionCacheKey(ctx, cfg, crop)
+	// Small selections are normally enlarged before OCR. Keep the original
+	// subpixel samples available to the bundled engine and key the cache on
+	// those exact pixels, including the original physical dimensions.
+	native := crop
+	if rgba, ok := frame.(*image.RGBA); ok && crop.Bounds().Size() != rect.Size() {
+		native = rgba.SubImage(rect).(*image.RGBA)
+		native.Rect = rect.Sub(rect.Min)
+	}
+	hashStarted := time.Now()
+	key, err := regionCacheKey(ctx, cfg, native)
 	if err != nil {
 		return ocr.Result{}, err
 	}
+	if a.log != nil {
+		now := time.Now()
+		a.log.Infof("generation=%d backend_crop region=%dx%d scale=%.1f crop_ms=%d fingerprint_ms=%d",
+			generation, rect.Dx(), rect.Dy(), capture.OCRScaleForRect(rect), now.Sub(started).Milliseconds(), now.Sub(hashStarted).Milliseconds())
+	}
 	key.region = ref
 	return a.recognize(ctx, cfg, key, func(ctx context.Context) (ocr.ImageInput, error) {
-		encoded, err := capture.EncodeOCRPNG(ctx, crop)
-		if err != nil {
-			return ocr.ImageInput{}, err
-		}
-		if a.log != nil {
-			a.log.Infof("generation=%d backend_crop region=%dx%d scale=%.1f crop_png_bytes=%d crop_ms=%d",
-				generation, rect.Dx(), rect.Dy(), capture.OCRScaleForRect(rect), len(encoded), time.Since(started).Milliseconds())
-		}
-		return ocr.ImageFromBytes(encoded), nil
+		return ocr.ImageFromSelection(ctx, native, crop), nil
 	})
 }
 

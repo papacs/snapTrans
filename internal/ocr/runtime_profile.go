@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -20,10 +21,11 @@ import (
 const ocrRuntimeConfigJSON = `{"session_options":{"intra_op_num_threads":2,"inter_op_num_threads":1,"execution_mode":0,"graph_optimization_level":99,"enable_profiling":0}}`
 
 type ocrRuntimeAsset struct {
-	name, digest string
-	size         int64
-	model        bool
-	sourceDir    string // optional language packs live outside the application folder
+	name, digest     string
+	size             int64
+	model            bool
+	configuredDigest string // optional SHA-256 of model + runtime metadata
+	sourceDir        string // optional language packs live outside the application folder
 }
 
 func (asset ocrRuntimeAsset) path(defaultDir string) string {
@@ -41,9 +43,9 @@ type ocrRuntimeProfile struct {
 var stockOCRRuntimeProfile = ocrRuntimeProfile{
 	executable: ocrRuntimeAsset{name: "RapidOCR-json.exe", size: 16849920, digest: "616bd43a4672ee9fcf4d1ca607d7d9ec413b45d489482064d97e00a7efa9d76e"},
 	files: []ocrRuntimeAsset{
-		{name: "ch_PP-OCRv3_det_infer.onnx", size: 2432880, digest: "3439588c030faea393a54515f51e983d8e155b19a2e8aba7891934c1cf0de526", model: true},
-		{name: "ch_ppocr_mobile_v2.0_cls_infer.onnx", size: 585532, digest: "e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c", model: true},
-		{name: "ch_PP-OCRv3_rec_infer.onnx", size: 10690752, digest: "897a3ededb38fee0dae2c1ccee38241f37df202c9509e3abca02e9217c5ee615", model: true},
+		{name: "ch_PP-OCRv3_det_infer.onnx", size: 2432880, digest: "3439588c030faea393a54515f51e983d8e155b19a2e8aba7891934c1cf0de526", model: true, configuredDigest: "a045f2c07e6343cc8fba95eedb2052eba54357c503f9a4da3aeb611c5f04ad9d"},
+		{name: "ch_ppocr_mobile_v2.0_cls_infer.onnx", size: 585532, digest: "e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c", model: true, configuredDigest: "08f737c53d441f558b16a19cca8fb06dbb5117c09b8c8b95fa04d46d2742cdc6"},
+		{name: "ch_PP-OCRv3_rec_infer.onnx", size: 10690752, digest: "897a3ededb38fee0dae2c1ccee38241f37df202c9509e3abca02e9217c5ee615", model: true, configuredDigest: "bd2c2600b48fcb2f1735579e398fbef96cee2334f1ba4c4b5dd11a0630d9ff42"},
 		{name: "ppocr_keys_v1.txt", size: 26249, digest: "28b2362ad4ab2dc38769aa72feb535e3a9ddb3fd2a7585a05920e6393b1dc7f7"},
 	},
 }
@@ -88,32 +90,38 @@ func applyOCRRuntimeProfile(cmd *exec.Cmd, cacheRoot string, profile ocrRuntimeP
 			return false, nil
 		}
 	}
-	// The executable and all source models are independent, similarly sized
-	// reads. Join both checks before touching the cache or changing the command.
-	executableOK := make(chan bool, 1)
-	go func() {
-		actual, _, err := hashOCRRuntimeAsset(cmd.Path, profile.executable.size, nil)
-		executableOK <- err == nil && actual == profile.executable.digest
-	}()
-	metadata := ocrRuntimeMetadata()
-	source := filepath.Join(filepath.Dir(cmd.Path), "models")
-	expected, valid := verifiedOCRModels(source, profile.files, metadata)
-	if !<-executableOK || !valid {
-		return false, errOCRRuntimeUnsupported
-	}
-	digest := sha256.New()
-	fmt.Fprintln(digest, ocrRuntimeConfigJSON, profile.executable.digest)
-	for _, file := range expected {
-		fmt.Fprintln(digest, file.name, file.size, file.digest)
-	}
 	cacheRoot, err := filepath.Abs(cacheRoot)
 	if err != nil {
 		return false, err
 	}
 	parent := filepath.Join(cacheRoot, "snapTrans", "ocr-models")
-	destination := filepath.Join(parent, hex.EncodeToString(digest.Sum(nil)))
-	if err := stageOCRRuntimeModels(source, parent, destination, profile.files, expected, metadata); err != nil {
-		return false, err
+	metadata := ocrRuntimeMetadata()
+	source := filepath.Join(filepath.Dir(cmd.Path), "models")
+	// Read the existing cache alongside the executable and original models.
+	// No cache files are created until both source checks have completed.
+	hint := configuredOCRModels(profile.files, metadata)
+	var cached chan bool
+	if hint != nil {
+		cached = make(chan bool, 1)
+		go func() { cached <- validateOCRRuntimeCache(profile.cachePath(parent, hint), hint) == nil }()
+	}
+	executableOK := make(chan bool, 1)
+	go func() {
+		actual, _, err := hashOCRRuntimeAsset(cmd.Path, profile.executable.size, nil)
+		executableOK <- err == nil && actual == profile.executable.digest
+	}()
+	expected, valid := verifiedOCRModels(source, profile.files, metadata)
+	ready := cached != nil && <-cached
+	if !<-executableOK || !valid {
+		return false, errOCRRuntimeUnsupported
+	}
+	destination := profile.cachePath(parent, expected)
+	// An outdated hint can only cost time. The source-derived hashes still
+	// decide which complete, validated set of files the worker may use.
+	if !ready || !slices.Equal(hint, expected) {
+		if err := stageOCRRuntimeModels(source, parent, destination, profile.files, expected, metadata); err != nil {
+			return false, err
+		}
 	}
 	env := cmd.Env
 	if env == nil {
@@ -132,6 +140,30 @@ func applyOCRRuntimeProfile(cmd *exec.Cmd, cacheRoot string, profile ocrRuntimeP
 	cmd.Args = append(cmd.Args, "--models=.")
 	cmd.Env = append(nextEnv, "ORT_LOAD_CONFIG_FROM_MODEL=1")
 	return true, nil
+}
+
+func (p ocrRuntimeProfile) cachePath(parent string, expected []ocrRuntimeAsset) string {
+	digest := sha256.New()
+	fmt.Fprintln(digest, ocrRuntimeConfigJSON, p.executable.digest)
+	for _, file := range expected {
+		fmt.Fprintln(digest, file.name, file.size, file.digest)
+	}
+	return filepath.Join(parent, hex.EncodeToString(digest.Sum(nil)))
+}
+
+func configuredOCRModels(files []ocrRuntimeAsset, metadata []byte) []ocrRuntimeAsset {
+	hint := slices.Clone(files)
+	for i, file := range hint {
+		if !file.model {
+			continue
+		}
+		if file.configuredDigest == "" {
+			return nil
+		}
+		hint[i].digest = file.configuredDigest
+		hint[i].size += int64(len(metadata))
+	}
+	return hint
 }
 
 func verifiedOCRModels(source string, files []ocrRuntimeAsset, metadata []byte) ([]ocrRuntimeAsset, bool) {

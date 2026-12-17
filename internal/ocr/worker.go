@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -303,7 +304,64 @@ func (w *Worker) RunImage(ctx context.Context, input ImageInput) (Result, error)
 			return engine.runCommand(ctx, prepare)
 		})
 	}
-	return w.runCommand(ctx, prepare)
+	// A quality pass shares the original request deadline. Recovery from a
+	// broken pipe remains separate and is never triggered by a failed refinement.
+	ctx, cancel := w.runContext(ctx)
+	defer cancel()
+	var prepared *preparedCrop
+	bundled := false
+	first, err := w.runCommand(ctx, func() (imageCommand, error) {
+		bundled = w.language != "th" && w.usesBundledModels()
+		if bundled {
+			prepared = prepareCrop(ctx, &input)
+			if prepared != nil {
+				return prepared.command, nil
+			}
+		}
+		return prepare()
+	})
+	if err != nil || !bundled {
+		return first, err
+	}
+	if prepared != nil {
+		first = prepared.restore(first)
+		weak := len(first.Blocks) == 0 || meanScore(first) < .65
+		checkFraction := prepared.subpixel && !weak && slices.ContainsFunc(first.Blocks, suspectFraction)
+		checkLabels := prepared.subpixel && hasUncertainLabel(first)
+		if weak || checkLabels || checkFraction {
+			// Share the same single optional read and request deadline.
+			if retry, stop := optionalReadContext(ctx); retry != nil {
+				defer stop()
+				next := prepare
+				if checkFraction {
+					next = func() (imageCommand, error) { return fractionCommand(retry, input.crop) }
+				}
+				raw, err := w.runCommand(retry, next)
+				if err == nil && retry.Err() == nil {
+					if checkFraction {
+						return verifyFractions(first, raw), nil
+					}
+					if weak && meanScore(raw) > meanScore(first) {
+						return raw, nil
+					}
+					if checkLabels {
+						return verifySubpixelLabels(first, raw), nil
+					}
+				}
+			}
+		}
+		return first, ctx.Err()
+	}
+	return refineRecognition(ctx, input, first, func(ctx context.Context, next ImageInput) (Result, error) {
+		return w.runCommand(ctx, next.command)
+	})
+}
+
+func (w *Worker) usesBundledModels() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	// Only a verified runtime profile appends this flag to workerCommand.
+	return w.ready && w.cmd != nil && len(w.cmd.Args) > 0 && w.cmd.Args[len(w.cmd.Args)-1] == "--models=."
 }
 
 func (w *Worker) runCommand(ctx context.Context, prepare func() (imageCommand, error)) (result Result, err error) {

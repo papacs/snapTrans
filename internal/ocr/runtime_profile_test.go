@@ -327,3 +327,65 @@ func TestOCRRuntimeStagingFailureRemovesOnlyOwnFiles(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "preserve", string(data))
 }
+
+func TestParallelProfileChecksOriginalsEvenWithValidCache(t *testing.T) {
+	for _, change := range []string{"none", "source", "binary", "cache", "stale-hint"} {
+		t.Run(change, func(t *testing.T) {
+			source, p, _ := runtimeProfileFixture(t)
+			cache := t.TempDir()
+			files, ok := verifiedOCRModels(filepath.Join(source, "models"), p.files, ocrRuntimeMetadata())
+			require.True(t, ok)
+			for i, f := range files {
+				if f.model {
+					p.files[i].configuredDigest = f.digest
+				}
+			}
+			cmd := runtimeProfileCommand(source)
+			applied, err := applyOCRRuntimeProfile(cmd, cache, p)
+			require.NoError(t, err)
+			require.True(t, applied)
+			path := map[string]string{
+				"source": filepath.Join(source, "models", "det.onnx"),
+				"binary": filepath.Join(source, p.executable.name),
+				"cache":  filepath.Join(cmd.Dir, "rec.onnx"),
+			}[change]
+			if path != "" {
+				raw, err := os.ReadFile(path)
+				require.NoError(t, err)
+				raw[0] ^= 1
+				require.NoError(t, os.WriteFile(path, raw, 0600))
+			}
+			if change == "stale-hint" {
+				p.files[0].configuredDigest = "outdated"
+			}
+			next := runtimeProfileCommand(source)
+			applied, err = applyOCRRuntimeProfile(next, cache, p)
+			if path == "" {
+				require.NoError(t, err)
+				require.True(t, applied)
+				require.Equal(t, cmd.Dir, next.Dir)
+				return
+			}
+			require.False(t, applied)
+			require.Nil(t, next.Env)
+			require.Equal(t, source, next.Dir)
+			if change == "cache" {
+				require.ErrorIs(t, err, errOCRRuntimeCache)
+			} else {
+				require.ErrorIs(t, err, errOCRRuntimeUnsupported)
+			}
+		})
+	}
+}
+
+func TestLocalStockProfileChecksums(t *testing.T) {
+	exe := os.Getenv("SNAPTRANS_OCR_EXE")
+	if exe == "" {
+		t.Skip("set SNAPTRANS_OCR_EXE to the stock engine")
+	}
+	files := stockOCRRuntimeProfile.files
+	meta := ocrRuntimeMetadata()
+	actual, ok := verifiedOCRModels(filepath.Join(filepath.Dir(exe), "models"), files, meta)
+	require.True(t, ok)
+	require.Equal(t, actual, configuredOCRModels(files, meta))
+}

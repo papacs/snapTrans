@@ -21,7 +21,7 @@ import {
   Star,
   X
 } from "lucide-vue-next";
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useResultTiming } from "./utils/result-timing";
 import FullTranslation from "./components/FullTranslation.vue";
 import RetranslateMenu from "./components/RetranslateMenu.vue";
@@ -31,12 +31,9 @@ import ModelSettings from "./components/ModelSettings.vue";
 import ReplyPanel from "./components/ReplyPanel.vue";
 import { settingsSections, type SettingsSection } from "./utils/settings-navigation";
 import ExtensionSettings from "./components/ExtensionSettings.vue";
-import ExtensionWorkbench from "./components/ExtensionWorkbench.vue";
-import LearningLibrary from "./components/LearningLibrary.vue";
 import { normalizeFeatures } from "./utils/features";
 import { clearComparisonBaseline, filterLibrary, libraryMarkdown } from "./utils/extensions";
 import { rememberedReplyScene } from "./utils/reply";
-import ScreenshotEditor from "./components/ScreenshotEditor.vue";
 import {
   clearHistory,
   setHistoryFavorite,
@@ -89,9 +86,10 @@ import {
   mapImageRectToCssRect,
   normalizeResultBox,
   normalizeRect,
+  blankSpaceAfter,
+  overlayPalette,
   sampleCanvasColors,
   selectionBadgePosition,
-  translationPaletteForColor,
   wrapTranslationText,
   type Point,
   type Size,
@@ -99,7 +97,7 @@ import {
   type SampledColor
 } from "./utils/selection";
 import {
-  parseTranslationOutput
+  parseRegionTranslation
 } from "./utils/translation";
 import { buildSourceRegions, layoutTranslations, OVERLAY_FONT_FAMILY, type SourceRegion, type OverlayBlock } from "./utils/overlay-layout";
 import { canvasTextMeasurer, leadingMarkerInset, paintTranslationOverlay } from "./utils/overlay-painter";
@@ -116,6 +114,11 @@ import {
 } from "./i18n/settings";
 
 import { bilingualHistoryText, historyTimestamp, readableTranslation } from "./utils/history";
+
+// These tools are not needed for selection or in-place translation.
+const ScreenshotEditor = defineAsyncComponent(() => import("./components/ScreenshotEditor.vue"));
+const ExtensionWorkbench = defineAsyncComponent(() => import("./components/ExtensionWorkbench.vue"));
+const LearningLibrary = defineAsyncComponent(() => import("./components/LearningLibrary.vue"));
 
 type Phase = "idle" | "loading" | "ready" | "drawing" | "editing" | "processing" | "streaming" | "done" | "partial" | "error";
 const canvasRef = ref<HTMLCanvasElement | null>(null);
@@ -341,7 +344,8 @@ function resetTranslationText(): void {
   translationText.value = "";
 }
 
-const parsedTranslation = computed(() => parseTranslationOutput(translationText.value, textBlocks.value.length || undefined));
+const parsedTranslation = computed(() => parseRegionTranslation(translationText.value, textBlocks.value));
+const retainedFields = computed(() => isResultBusy.value ? 0 : parsedTranslation.value.retained?.size ?? 0);
 
 const cleanTranslationText = computed(() => {
   // Vision has no numbered OCR protocol. Dates, quantities, list markers
@@ -503,14 +507,18 @@ const reverseDirectionTitle = computed(() => {
 });
 
 // Pixel colors do not change while text streams over the frozen capture.
-const sampledPaletteCache = new Map<string, { palette: ReturnType<typeof translationPaletteForColor>; foregroundColor: SampledColor | null }>();
+const sampledPaletteCache = new Map<string, {
+  palette: ReturnType<typeof overlayPalette>;
+  background: SampledColor | null;
+  insets: ReturnType<typeof sampleCanvasColors>["insets"];
+}>();
 function sampleFrozenPalette(rect: Rect) {
   const canvas = canvasRef.value;
   const key = [captureLoadSequence, canvas?.width, canvas?.height, viewport.width, viewport.height, rect.x, rect.y, rect.width, rect.height].join(":");
   const cached = sampledPaletteCache.get(key);
   if (cached) return cached;
-  const { background, foreground } = sampleCanvasColors(canvas, rect);
-  const result = { palette: translationPaletteForColor(background), foregroundColor: foreground };
+  const { background, foreground, insets } = sampleCanvasColors(canvas, rect);
+  const result = { palette: overlayPalette(background, foreground), background, insets };
   if (canvas) {
     if (sampledPaletteCache.size >= 256) sampledPaletteCache.clear();
     sampledPaletteCache.set(key, result);
@@ -533,7 +541,11 @@ const sourceRegions = computed(() => {
     x: rect.x + block.x * rect.width, y: rect.y + block.y * rect.height,
     width: block.width * rect.width, height: block.height * rect.height
   }));
-  return buildSourceRegions(textBlocks.value, rect, insets, Boolean(capture.value?.selectedText));
+  const absolute = (bounds: Rect) => ({ ...bounds, x: rect.x + bounds.x, y: rect.y + bounds.y });
+  return buildSourceRegions(textBlocks.value, rect, insets, Boolean(capture.value?.selectedText), (bounds, limit, direction) => {
+    const source = absolute(bounds);
+    return blankSpaceAfter(canvasRef.value, source, limit, sampleFrozenPalette(source).background, direction);
+  }, bounds => sampleFrozenPalette(absolute(bounds)).insets);
 });
 const overlayLayoutCache = new WeakMap<SourceRegion, OverlayBlock>();
 const overlayLayout = computed(() => !textBlocks.value.length ? {blocks: [], truncated: false} :
@@ -554,13 +566,14 @@ const styledOverlayBlocks = computed(() => {
   const rect = resultRect.value;
   if (!rect) return [];
   return overlayLayout.value.blocks.map(block => {
-    const { palette, foregroundColor } = sampleFrozenPalette({
-      x: rect.x + block.bounds.x, y: rect.y + block.bounds.y,
-      width: block.bounds.width, height: block.bounds.height
+    const source = block.sourceBounds;
+    const { palette } = sampleFrozenPalette({
+      x: rect.x + source.x, y: rect.y + source.y,
+      width: source.width, height: source.height
     });
     const nativeStyle = capture.value?.selectedText ? textBlocks.value[block.indices[0]!] : undefined;
     const validColor = (value?: string) => value && /^#[0-9a-f]{6}$/i.test(value) ? value : undefined;
-    return { ...block, palette: { ...palette, backgroundColor: validColor(nativeStyle?.background) ?? palette.backgroundColor, textShadow: "none" }, foreground: validColor(nativeStyle?.foreground) ?? cssColorForSampledColor(foregroundColor) ?? palette.color };
+    return { ...block, palette: { ...palette, backgroundColor: validColor(nativeStyle?.background) ?? palette.backgroundColor, textShadow: "none" }, foreground: validColor(nativeStyle?.foreground) ?? palette.color };
   });
 });
 const visibleOverlayBlocks = computed(() => styledOverlayBlocks.value.map(block => ({
@@ -569,7 +582,7 @@ const visibleOverlayBlocks = computed(() => styledOverlayBlocks.value.map(block 
     left: block.bounds.x + "px", top: block.bounds.y + "px",
     width: block.bounds.width + "px", height: block.height + "px",
     fontFamily: OVERLAY_FONT_FAMILY, fontSize: block.fontSize + "px", fontWeight: "400",
-    lineHeight: block.lineHeight + "px", textAlign: block.kind === "label" ? "center" as const : "left" as const,
+    lineHeight: block.lineHeight + "px", textAlign: block.align ?? (block.kind === "label" ? "center" as const : "left" as const),
     display: "flex", flexDirection: "column" as const, justifyContent: block.kind === "label" ? "center" : "flex-start",
     whiteSpace: "pre" as const, overflow: "hidden", boxSizing: "border-box" as const,
     paddingLeft: block.kind === "prose" ? "1px" : "0", paddingRight: block.kind === "prose" ? "1px" : "0",
@@ -1419,14 +1432,6 @@ async function favoriteHistory(entry:HistoryEntry):Promise<void>{
 async function exportFavorites():Promise<void>{
  try{await exportMarkdown(libraryMarkdown(historyEntries.value.filter(e=>e.favorite && e.kind!=="learning")));}catch(error){settingsError.value=String(error);}
 }
-function cssColorForSampledColor(color: SampledColor | null): string | null {
-  if (!color) {
-    return null;
-  }
-
-  return `rgb(${Math.round(color.red)}, ${Math.round(color.green)}, ${Math.round(color.blue)})`;
-}
-
 async function restore(): Promise<void> {
   await cancelCapture();
 }
@@ -1865,14 +1870,18 @@ function replyFromResult(): void {
           {{ settingsLocale === 'en' ? 'Previous result' : '恢复上次译文' }}
         </button>
         <span v-if="translationInputOverride && !isResultBusy" class="px-1 text-[11px] text-slate-500 dark:text-slate-400">{{ transferHint }}</span>
-        <span v-if="canViewOriginal" data-testid="original-preview-hint"
+        <span v-if="retainedFields" role="status" data-testid="retained-fields"
+          class="whitespace-nowrap px-2 text-[11px] text-amber-800 dark:text-amber-300">
+          {{ settingsLocale === 'en' ? 'Numbers differ · Original kept (' + retainedFields + ')' : '数字不一致，已保留 ' + retainedFields + ' 行原文' }}
+        </span>
+        <span v-else-if="canViewOriginal" data-testid="original-preview-hint"
           class="select-none whitespace-nowrap px-2 text-[11px]" :class="showsOriginal ? 'text-emerald-600 dark:text-emerald-300' : 'text-slate-500 dark:text-slate-400'"
           :title="settingsLocale === 'en' ? 'Hold Space to view the original. Release to return.' : '按住空格查看原文，松开恢复译文'">
           {{ settingsLocale === 'en' ? 'Hold Space for original' : '按住 Space 看原文' }}
         </span>
         <button v-if="hasResultTools" type="button" class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950" :title="settingsLocale==='en'?'Extension tools':'扩展工具'" :aria-label="settingsLocale==='en'?'Extension tools':'扩展工具'" data-testid="result-extensions" :disabled="isResultBusy" @click="openResultTools"><Sparkles class="h-4 w-4"/></button>
         <button type="button" class="inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950" data-testid="reply-from-result" :disabled="isResultBusy || (!sourceText.trim() && !lastImageRegion)" @click="replyFromResult"><MessageSquare class="h-3.5 w-3.5" />{{ settingsLocale === 'en' ? 'Reply' : '帮我回复' }}</button>
-        <button v-if="overlayLayout.truncated || (usesImageInput && cleanTranslationText)" type="button" class="whitespace-nowrap px-1 text-xs font-medium text-emerald-700 dark:text-emerald-300"
+        <button v-if="retainedFields || overlayLayout.truncated || (usesImageInput && cleanTranslationText)" type="button" class="whitespace-nowrap px-1 text-xs font-medium text-emerald-700 dark:text-emerald-300"
           ref="fullTranslationButton" aria-label="Show full translation" @click="expandedTranslation = true">{{ settingsLocale === "en" ? "Full text" : "完整译文" }}</button>
         <button
           class="inline-flex h-8 w-8 items-center justify-center rounded-md bg-slate-900 text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white"
@@ -2345,11 +2354,11 @@ function replyFromResult(): void {
                   <ChevronDown class="h-3 w-3 text-slate-400 transition-transform group-open/history:rotate-180" aria-hidden="true" />
                 </div>
                 <div class="truncate text-slate-500 group-open/history:hidden dark:text-slate-400">{{ entry.source }}</div>
-                <div class="mt-1 truncate font-medium text-slate-800 group-open/history:hidden dark:text-slate-100">{{ readableTranslation(entry.translation) }}</div>
+                <div class="mt-1 truncate font-medium text-slate-800 group-open/history:hidden dark:text-slate-100">{{ readableTranslation(entry.translation, entry.kind === 'learning' ? '' : entry.source) }}</div>
               </summary>
               <div class="mt-3 space-y-3 border-t border-slate-100 pt-3 leading-relaxed dark:border-zinc-800">
                 <div><span class="mb-1 block text-[10px] font-medium text-slate-400">{{ settingsLocale === "en" ? "Original" : "原文" }}</span><p class="whitespace-pre-wrap break-words text-slate-500">{{ entry.source }}</p></div>
-                <div><span class="mb-1 block text-[10px] font-medium text-slate-400">{{ settingsLocale === "en" ? "Translation" : "译文" }}</span><p class="whitespace-pre-wrap break-words text-slate-800 dark:text-slate-100">{{ readableTranslation(entry.translation) }}</p></div>
+                <div><span class="mb-1 block text-[10px] font-medium text-slate-400">{{ settingsLocale === "en" ? "Translation" : "译文" }}</span><p class="whitespace-pre-wrap break-words text-slate-800 dark:text-slate-100">{{ readableTranslation(entry.translation, entry.kind === 'learning' ? '' : entry.source) }}</p></div>
               </div>
             </details>
             <button v-if="featureFlags.historyTools" type="button" class="inline-flex h-8 w-8 shrink-0 self-start items-center justify-center rounded-md text-amber-500 hover:bg-amber-50" :disabled="Boolean(favoritePending)" :aria-label="entry.favorite?'Unfavorite':'Favorite'" :title="entry.favorite?(settingsLocale==='en'?'Remove favorite':'取消收藏'):(settingsLocale==='en'?'Favorite':'收藏')" @click="favoriteHistory(entry)"><Star class="h-4 w-4" :fill="entry.favorite?'currentColor':'none'"/></button>

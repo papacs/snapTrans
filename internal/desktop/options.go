@@ -4,10 +4,15 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
+	"path/filepath"
+	"time"
 
 	"snaptrans/internal/config"
+	"snaptrans/internal/logfile"
 
+	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	wailswindows "github.com/wailsapp/wails/v2/pkg/options/windows"
@@ -16,6 +21,32 @@ import (
 // Use a process-specific class so geometry changes only target our main
 // window, even when another Wails app or a pinned image has focus.
 var mainWindowClass = fmt.Sprintf("snapTrans.Main.%d", os.Getpid())
+
+// Run starts the configured local worker alongside WebView initialization.
+// Binding generation has no store and must not start any child processes.
+func Run(app *App, assets fs.FS, store *config.Store) error {
+	return app.run(NewOptions(app, assets, store), wails.Run)
+}
+
+func (a *App) initLog() {
+	a.log = logfile.NewLogger(filepath.Join(filepath.Dir(a.configStore.Path), "logs", "snaptrans.log"), 0)
+	slog.SetDefault(slog.New(slog.NewTextHandler(a.log, nil)))
+}
+
+func (app *App) run(opts *options.App, runWindow func(*options.App) error) error {
+	app.windowStarted = time.Now()
+	if app.configStore != nil {
+		app.initLog()
+		app.syncOCRWorker(app.cfg)
+	}
+	err := runWindow(opts)
+	if err != nil {
+		// Wails may fail before OnShutdown is installed.
+		app.stopBackgroundWork()
+		app.closeOCRWorker()
+	}
+	return err
+}
 
 // NewOptions wires the desktop controller to the shared Wails window.
 func NewOptions(app *App, assets fs.FS, store *config.Store) *options.App {

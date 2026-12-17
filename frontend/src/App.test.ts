@@ -567,7 +567,7 @@ describe("App capture cancellation", () => {
     window.dispatchEvent(new MouseEvent("mouseup", { button: 0, clientX: 520, clientY: 360 }));
     await flushPromises();
 
-    const screenshotToolbar = wrapper.get("[data-testid='screenshot-toolbar']");
+    const screenshotToolbar = await vi.waitFor(() => wrapper.get("[data-testid='screenshot-toolbar']"), { timeout: 3000 });
     expect(screenshotToolbar.classes()).toContain("flex-wrap");
     expect(screenshotToolbar.classes()).not.toContain("overflow-x-auto");
     expect(backendMocks.processImage).not.toHaveBeenCalled();
@@ -608,7 +608,7 @@ describe("App capture cancellation", () => {
     const layer = wrapper.get("section.cursor-crosshair");
     await layer.trigger("mousedown", { clientX: 80, clientY: 70 });
     await layer.trigger("mouseup", { clientX: 520, clientY: 360 });
-    await flushPromises();
+    await vi.waitFor(() => wrapper.get("[data-testid='screenshot-toolbar']"), { timeout: 3000 });
     return wrapper;
   }
 

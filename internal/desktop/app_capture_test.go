@@ -234,3 +234,61 @@ func solidTestFrame(width int, height int) *image.RGBA {
 	}
 	return frame
 }
+
+func TestEarlyCaptureDeliveredOnceAndOnlyWhileCurrent(t *testing.T) {
+	app := NewApp(nil)
+	t.Cleanup(app.lifetimeStop)
+	publish := func() uint64 {
+		_, id, ok := app.beginCapture()
+		require.True(t, ok)
+		app.publishCapture(capture.Result{Frame: solidTestFrame(80, 50), ImageBytes: []byte("test"), Width: 80, Height: 50, OriginX: -1920}, "translate", id, "", app.captureStartedAt)
+		app.finishCapture(id)
+		return id
+	}
+	require.False(t, app.requestSettingsOpen())
+	first := publish()
+	require.NotNil(t, app.pendingCapture)
+	require.Nil(t, app.pendingCapture.Frame)
+	require.Nil(t, app.pendingCapture.ImageBytes)
+	require.NotEmpty(t, app.pendingCapture.Image)
+	require.Zero(t, app.captureEmittedAt)
+	second := publish()
+	require.Greater(t, second, first)
+	require.Equal(t, second, app.pendingCapture.CaptureID)
+	require.Equal(t, -1920, app.pendingCapture.OriginX)
+	require.False(t, app.markFrontendReady())
+	require.Nil(t, app.pendingCapture)
+	sent := app.captureEmittedAt
+	require.NotZero(t, sent)
+	require.False(t, app.markFrontendReady())
+	require.Equal(t, sent, app.captureEmittedAt)
+	publish()
+	require.Nil(t, app.pendingCapture)
+	require.NotZero(t, app.captureEmittedAt)
+}
+
+func TestDismissPendingCaptureBeforeFrontendReady(t *testing.T) {
+	for _, mode := range []string{"dismiss", "settings", "shutdown"} {
+		t.Run(mode, func(t *testing.T) {
+			app := NewApp(nil)
+			t.Cleanup(app.lifetimeStop)
+			_, id, _ := app.beginCapture()
+			app.publishCapture(capture.Result{Frame: solidTestFrame(80, 50), ImageBytes: []byte("test")}, "screenshot", id, "", app.captureStartedAt)
+			app.finishCapture(id)
+			require.NotNil(t, app.pendingCapture)
+			switch mode {
+			case "dismiss":
+				require.NoError(t, app.HideWindow())
+			case "settings":
+				require.NoError(t, app.ShowSettings())
+			case "shutdown":
+				app.stopBackgroundWork()
+			}
+			require.Nil(t, app.pendingCapture)
+			require.Nil(t, app.frame)
+			require.Zero(t, app.captureAssets.bytes)
+			app.markFrontendReady()
+			require.Zero(t, app.captureEmittedAt)
+		})
+	}
+}

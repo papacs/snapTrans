@@ -3,6 +3,7 @@ import {
   detectDirectionForText,
   isLikelyDuplicateTranslation,
   parseTranslationOutput,
+  parseRegionTranslation,
   translationForOCRBlock
 } from "./translation";
 import type { OCRBlock } from "./selection";
@@ -33,6 +34,48 @@ describe("detectDirectionForText", () => {
 
   it("defaults to Chinese for numeric-only text", () => {
     expect(detectDirectionForText("30\n42\n100")).toBe("to-zh");
+  });
+});
+
+describe("parseRegionTranslation", () => {
+  it.each([
+    ["Subtotal 83.75", "小计 83.79"],
+    ["Order AC-00628", "订单 AX-00628"],
+    ["Order AC-00628", "订单 AC-0628"],
+    ["Ticket X028", "票号 X082"],
+    ["ID 007", "编号 7"],
+    ["Total USD 85", "合计 USD 95"],
+    ["Due 2026-12-17", "到期日 2026年12月11日"],
+    ["Time 16:40", "时间 16:04"],
+    ["Balance -$23.40", "余额 $23.40"],
+    ["Paid USD 125.55", "已付 EUR 125.55"],
+    ["Price 12.99", "价格"],
+    ["Tax 15.00", "税 15.00 8.00"],
+    ["USD 115.00", "115.10 美元"],
+  ])("keeps %s in copy and leaves the screenshot intact on disagreement", (source, candidate) => {
+    const blocks = [block("OK"), block(source)];
+    const parsed = parseRegionTranslation("[2] " + candidate + "\n[1] 确定", blocks);
+    expect(parsed.indexed).toEqual({ 1: "确定", 2: source });
+    expect(parsed.retained).toEqual(new Set([1]));
+    expect(translationForOCRBlock(1, blocks[1], parsed, 2)).toBe("");
+    expect(translationForOCRBlock(0, blocks[0], parsed, 2)).toBe("确定");
+  });
+
+  it("unblocks complete values on later tokens and respects the latest repair", () => {
+    const blocks = [block("Total 1,234.50"), block("Due 2026/12/17")];
+    const partial = "[1] 合计 1234.";
+    expect(parseRegionTranslation(partial, blocks).retained?.has(0)).toBe(true);
+    const parsed = parseRegionTranslation(partial + "５０\n[2] 到期日 2026-12-18\n[2] 到期日 2026年12月17日", blocks);
+    expect(parsed.retained).toBeUndefined();
+    expect(parsed.indexed[1]).toBe("合计 1234.５０");
+    expect(parsed.indexed[2]).toBe("到期日 2026年12月17日");
+  });
+
+  it("distinguishes unnumbered prices, times and dates from protocol indices", () => {
+    const blocks = ["12.50", "12:30", "2026-12-17", "Ship 2 items"].map(block);
+    const parsed = parseRegionTranslation("13.50\n12:30\n2026-12-17\n发两件", blocks);
+    expect(parsed.hasIndexedEntries).toBe(false);
+    expect(parsed.lines).toEqual(["12.50", "12:30", "2026-12-17", "发两件"]);
   });
 });
 

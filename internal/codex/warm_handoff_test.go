@@ -21,9 +21,17 @@ func TestForegroundReusesAuthenticatedProcessWhileSessionFinishes(t *testing.T) 
 			defer cancel()
 			warmed := make(chan error, 1)
 			go func() { warmed <- WarmSession(ctx, path, "test-model", "translate only", "low") }()
-			require.Eventually(t, func() bool { _, err := os.Stat(marker); return err == nil }, 5*time.Second, 10*time.Millisecond)
-			raw, err := os.ReadFile(marker)
-			require.NoError(t, err)
+			// File creation precedes the write. Wait for a readable PID rather
+			// than racing an empty or temporarily locked file on Windows.
+			var raw []byte
+			require.Eventually(t, func() bool {
+				data, err := os.ReadFile(marker)
+				if err != nil || len(data) == 0 {
+					return false
+				}
+				raw = data
+				return true
+			}, 5*time.Second, 10*time.Millisecond)
 			pid, err := strconv.Atoi(string(raw))
 			require.NoError(t, err)
 			request, finish := DeferSessionRefill(ctx)

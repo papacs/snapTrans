@@ -23,6 +23,28 @@ it("keeps Thai combining marks with their letters and translates labels ending i
   expect(lines.some(line => /^\p{M}/u.test(line))).toBe(false);
 });
 
+it("keeps standalone values and codes visible without hiding labels", () => {
+  for (const text of ["2026-12-17", "16:40", "USD 1,220.00", "AC-00628", "85.00%", "￥42.10", "€", "£", "￥", "$", "%"]) {
+    expect(preserveSourceIdentity(text), text).toBe(true);
+  }
+  for (const text of ["Total 146.90", "Due 2026-12-17", "订单号 AC-00628", "Sign in"]) {
+    expect(preserveSourceIdentity(text), text).toBe(false);
+  }
+});
+
+it("avoids joining paragraphs over separators and applies grid insets only to OCR", () => {
+  const rows = ["The first of two account entries", "Account details after a thin separator"].map((text, i) =>
+    ({ text, x: .1, y: .1 + .24 * i, width: .8, height: .2 }));
+  const size = { width: 400, height: 100 };
+  const edges = () => ({ left: 1, top: 1, right: 2, bottom: 1 });
+  expect(buildSourceRegions(rows, size, [], false, (_, n) => n)).toHaveLength(1);
+  expect(buildSourceRegions(rows, size, [], false, () => 0)).toHaveLength(2);
+  const regions = buildSourceRegions(rows, size, [], false, () => 0, edges);
+  expect(regions[0].bounds).toEqual({ x: 41, y: 11, width: 317, height: 18 });
+  expect(buildSourceRegions(rows, size, [], true, () => 0, edges)[0].bounds)
+    .toEqual({ x: 40, y: 10, width: 320, height: 44 });
+});
+
 const response = [
   "[1] Tibo@thsottiaux·8小时",
   "[2] Brent 的加入，让桌面应用的品质和细节体验",
@@ -40,6 +62,169 @@ const response = [
 ].join("\n");
 
 describe("local screenshot translation layout", () => {
+  it("uses only verified horizontal space for tight labels and preserves amounts and anchors", () => {
+    const sources = [
+      {text: "Tax", x: .1, y: .2, width: .1, height: .2},
+      {text: "19.80", x: .6, y: .2, width: .2, height: .2},
+    ];
+    const size = {width: 300, height: 100};
+    const probe = vi.fn((_: unknown, limit: number) => limit);
+    const regions = buildSourceRegions(sources, size, [], false, probe);
+    expect(probe).toHaveBeenCalledWith(regions[0]!.bounds, 118, "right");
+    const render = (text: string) => layoutTranslations(regions, sources, parseTranslationOutput("[1] " + text), "to-zh").blocks[0]!;
+    expect(render("税").bounds.width).toBe(30);
+    const long = render("应缴税款合计");
+    expect(long.truncated).toBe(false);
+    expect(long.fontSize).toBeGreaterThan(10);
+    expect(long.bounds.width).toBeGreaterThan(30);
+    expect(long.sourceBounds).toBe(regions[0]!.bounds);
+    expect(long.bounds.x).toBe(30);
+    expect(long.bounds.x + long.bounds.width).toBeLessThan(180);
+    const overflow = render("非常长的内容".repeat(10));
+    expect(overflow.truncated).toBe(true);
+    expect(overflow.bounds.width).toBe(148);
+    expect(regions[0]!.bounds.width).toBe(30);
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(buildSourceRegions(sources, size, [], false, () => 0)[0]!.availableWidth).toBeUndefined();
+    expect(buildSourceRegions(sources, size, [], true, probe)[0]!.availableWidth).toBeUndefined();
+  });
+
+  it("uses the table font and wraps within a cell spanning multiple rows", () => {
+    const rows = [{ text: "Fees and charges", x: 0, y: 0, width: .5, height: .56 }];
+    const regions = buildSourceRegions(rows, {width: 320, height: 100}, [], false,
+      (_, n) => n, () => ({ left: 2, right: 2, top: 1, bottom: 1, multiline: true, inkHeight: 12 }));
+    const result = layoutTranslations(regions, rows, parseTranslationOutput("[1] 下期账单将包含本次跨境交易费用"), "to-zh");
+    expect(result.blocks[0]).toMatchObject({fontSize: 15, height: 54, truncated: false});
+    expect(result.blocks[0]!.lines).toHaveLength(2);
+    expect(result.blocks[0]!.bounds.width).toBe(156);
+  });
+
+  it("splits shared padding consistently while leaving amounts untouched", () => {
+    const rows = [
+      { text: "Service", x: .05, y: .1, width: .48, height: .25 },
+      { text: "Amount", x: .5, y: .1, width: .3, height: .25 },
+      { text: "Shipping", x: .05, y: .3, width: .48, height: .25 },
+      { text: "12.55", x: .5, y: .3, width: .3, height: .25 },
+    ];
+    const size = { width: 200, height: 100 };
+    const regions = buildSourceRegions(rows, size, [], false, (_, n) => n);
+    expect(regions.map(r => r.bounds)).toEqual([
+      { x: 10, y: 10, width: 93, height: 20 },
+      { x: 103, y: 10, width: 57, height: 20 },
+      { x: 10, y: 32, width: 90, height: 23 },
+    ]);
+    expect(buildSourceRegions([...rows].reverse(), size).map(r => r.bounds))
+      .toEqual(regions.map(r => r.bounds));
+    const render = (text: string) => layoutTranslations(regions, rows, parseTranslationOutput(text), "to-zh");
+    const first = render("[1] 服务类型").blocks[0]!;
+    const full = render("[1] 服务类型\n[2] 费用\n[3] 配送方式").blocks;
+    expect(full[0]).toEqual(first);
+    expect(first.bounds.y + first.height).toBeLessThanOrEqual(full[2]!.bounds.y);
+    expect(full[2]!.bounds.x + full[2]!.bounds.width).toBeLessThanOrEqual(100);
+    expect(buildSourceRegions(rows, size, [], true)[0]!.bounds.height).toBe(25);
+  });
+
+  it("reserves room for a neighbouring paragraph to wrap above a label", () => {
+    const sources = [
+      {text: "A long paragraph in the next column.", x: .45, y: .05, width: .45, height: .1},
+      {text: "Net", x: .05, y: .2, width: .12, height: .1},
+    ];
+    const regions = buildSourceRegions(sources, {width: 400, height: 200}, [], false, (_, limit) => limit);
+    expect(regions[0]!.availableHeight).toBeGreaterThan(30);
+    expect(regions[1]!.availableWidth).toBe(158);
+  });
+  it("paints only translated rows of a paragraph until the missing translation arrives", () => {
+    const sources = [
+      { text: "This is the first line of an article", x: 0, y: 0, width: .8, height: .2 },
+      { text: "that continues on another line.", x: 0, y: .23, width: .7, height: .2 },
+    ];
+    const regions = buildSourceRegions(sources, {width: 320, height: 100});
+    expect(regions).toHaveLength(1);
+    const cache = new WeakMap<SourceRegion, OverlayBlock>();
+    const render = (text: string) => layoutTranslations(regions, sources, parseTranslationOutput(text), "to-zh", undefined, cache);
+    expect(render("[1] 文章首行").blocks[0]!.height).toBe(20);
+    const later = render("[2] 文章续行").blocks[0]!;
+    expect(later.bounds.y).toBe(23);
+    expect(later.indices).toEqual([1]);
+    const full = render("[1] 文章首行\n[2] 文章续行");
+    expect(full.blocks).toHaveLength(1);
+    expect(full.blocks[0]!.height).toBe(43);
+    expect(full.blocks[0]!.text).toBe("文章首行文章续行");
+  });
+  it("keeps table rows separate even when their numeric column stays untranslated", () => {
+    const cells = [
+      { text: "Send the shipment by courier", x: 0, y: 0, width: .66, height: .2 },
+      { text: "125.50", x: .72, y: 0, width: .2, height: .2 },
+      { text: "Collect it at the front desk", x: 0, y: .23, width: .66, height: .2 },
+      { text: "15.00", x: .72, y: .23, width: .2, height: .2 },
+    ];
+    const regions = buildSourceRegions(cells, {width: 300, height: 100}, [], false, (_, limit) => limit);
+    expect(regions.map(r => r.indices)).toEqual([[0], [2]]);
+    expect(regions.map(r => r.availableHeight)).toEqual([20, 20]);
+    const partial = layoutTranslations(regions, cells, parseTranslationOutput("[1] 通过快递配送"), "to-zh");
+    expect(partial.blocks[0]!.height).toBe(20);
+  });
+
+  it("fits long prose in verified blank space without crossing the next OCR row", () => {
+    const sources = [
+      { text: "This is a single descriptive sentence.", x: 0, y: .05, width: .8, height: .1 },
+      { text: "2048", x: .08, y: .32, width: .3, height: .1 },
+    ];
+    const translated = parseTranslationOutput("[1] 这个示例需要在原来的位置换行显示");
+    const size = { width: 180, height: 200 };
+    const open = buildSourceRegions(sources, size, [], false, (_, limit) => limit);
+    const result = layoutTranslations(open, sources, translated, "to-zh");
+    expect(result.blocks[0]!.lines).toHaveLength(2);
+    expect(result.blocks[0]!.bounds.y + result.blocks[0]!.height).toBeLessThan(64);
+    expect(result.truncated).toBe(false);
+    const busy = buildSourceRegions(sources, size, [], false, () => 0);
+    const clipped = layoutTranslations(busy, sources, translated, "to-zh");
+    expect(clipped.truncated).toBe(true);
+    expect(clipped.blocks[0]!.lines.at(-1)).toMatch(/…$/);
+    expect(clipped.blocks[0]!.height).toBeLessThanOrEqual(20);
+  });
+  it("uses verified space below and beside long paragraphs only when needed", () => {
+    const sources = [
+      { text: "A paragraph on a narrow card with extra room.", x: .05, y: .05, width: .35, height: .1 },
+      { text: "123.45", x: .8, y: .35, width: .15, height: .1 },
+    ];
+    const probe = vi.fn((_: unknown, limit: number, direction: string) => direction === "right" ? Math.min(100, limit) : limit);
+    const regions = buildSourceRegions(sources, { width: 400, height: 200 }, [], false, probe);
+    const render = (text: string) => layoutTranslations(regions, sources, parseTranslationOutput("[1] " + text), "to-zh").blocks[0]!;
+    expect(render("这是适合原列宽的说明文字").bounds.width).toBe(140);
+    const long = render("完整显示".repeat(14));
+    expect(long.bounds).toMatchObject({ x: 20, y: 10, width: 240 });
+    expect(long.lines).toHaveLength(4);
+    expect(long.fontSize).toBe(15);
+    expect(long.truncated).toBe(false);
+    expect(probe).toHaveBeenCalledWith({ x: 20, y: 10, width: 140, height: 95 }, 158, "right");
+    expect(regions[0].bounds.width).toBe(140);
+    expect(render("仍需查看完整译文".repeat(30)).truncated).toBe(true);
+  });
+
+  it("can extend a complete paragraph while partial results leave the other row uncovered", () => {
+    const sources = ["A narrow paragraph with long text", "which wraps onto the next row."].map((text, i) =>
+      ({ text, x: .05, y: .1 + i * .23, width: .35, height: .2 }));
+    const regions = buildSourceRegions(sources, { width: 400, height: 100 }, [], false, (_, n) => n);
+    const partial = "[1] " + "第一行".repeat(11);
+    const render = (raw: string) => layoutTranslations(regions, sources, parseTranslationOutput(raw), "to-zh").blocks[0]!;
+    expect(render(partial).height).toBe(20);
+    const merged = render(partial + "\n[2] " + "第二行".repeat(10));
+    expect(merged.bounds.width).toBeGreaterThan(140);
+    expect(merged.truncated).toBe(false);
+    expect(merged.height).toBeLessThanOrEqual(90);
+  });
+
+  it("keeps grouped prices together and removes a whole value to make space for ellipsis", () => {
+    const measure = (s: string) => Array.from(s).length * 10;
+    expect(wrapOverlayText("小计为$1,234.50", 14, 100, measure)).toEqual(["小计为", "$1,234.50"]);
+    const sources = [{ text: "Status and outstanding amounts", x: 0, y: 0, width: 1, height: 1 }];
+    const regions = buildSourceRegions(sources, { width: 112, height: 20 });
+    const view = layoutTranslations(regions, sources, parseTranslationOutput("[1] 小计$1,234.50 尚未支付"), "to-zh", measure);
+    expect(view.blocks[0].lines).toEqual(["小计…"]);
+    expect(view.blocks[0].text).toBe("小计$1,234.50 尚未支付");
+  });
+
   it("fits short native selections without changing their left-aligned prose style", () => {
     const sources: OCRBlock[] = [{ text: "Hi 聪,", x: 0.1, y: 0.1, width: 0.43, height: 0.23 }];
     const regions = buildSourceRegions(sources, { width: 100, height: 100 }, [], true);

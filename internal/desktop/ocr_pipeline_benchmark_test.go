@@ -44,7 +44,7 @@ func regionFixture(b testing.TB) (*App, config.Config, *image.RGBA) {
 	cfg.PersistentOCR, cfg.RapidOCRPath = true, exe
 	app.ocrWorker = ocr.NewRapidOCRWorker(exe, 15*time.Second)
 	app.ocrWorkerConfig = workerSettings(cfg)
-	b.Cleanup(func() { app.ocrWorker.Close() })
+	b.Cleanup(app.closeOCRWorker)
 	return app, cfg, frame
 }
 

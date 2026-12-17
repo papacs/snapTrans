@@ -31,6 +31,16 @@ func (a *App) prepareOCR(cfg config.Config) error {
 	return ocr.PrepareThaiOCR(ctx, cfg.WithDefaults().RapidOCRPath, cfg.OCRLanguage)
 }
 
+func (a *App) closeOCRWorker() {
+	a.mu.Lock()
+	worker := a.ocrWorker
+	a.ocrWorker = nil
+	a.mu.Unlock()
+	if worker != nil {
+		worker.Close()
+	}
+}
+
 func (a *App) syncOCRWorker(cfg config.Config) {
 	a.ocrCache.setHistoryRecording(cfg.RecordHistory)
 	a.mu.Lock()

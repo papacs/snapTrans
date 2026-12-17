@@ -4,7 +4,9 @@ package desktop
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -45,9 +47,32 @@ func TestHiddenWebViewSoak(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := requests.Add(1)
 		w.Header().Set("Content-Type", "text/event-stream")
+		var request struct{ Messages []struct{ Content string } }
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Messages) == 0 {
+			http.Error(w, "missing synthetic source", http.StatusBadRequest)
+			return
+		}
+		// Preserve fields from the synthetic invoice. A fabricated number on
+		// the first line correctly prevents it from being painted. Encode the
+		// cycle in letters so the observer still verifies a fresh response.
+		marker := strings.Map(func(d rune) rune { return 'a' + d - '0' }, strconv.FormatInt(id, 10))
 		var reply strings.Builder
-		for i := 1; i <= 12; i++ {
-			fmt.Fprintf(&reply, "[%d] sample%d\n", i, id)
+		for _, line := range strings.Split(request.Messages[len(request.Messages)-1].Content, "\n") {
+			index, source, ok := strings.Cut(line, "] ")
+			if !ok || !strings.HasPrefix(index, "[") {
+				continue
+			}
+			ascii := strings.Map(func(r rune) rune {
+				if r > 127 {
+					return ' '
+				}
+				return r
+			}, source)
+			fmt.Fprintf(&reply, "%s] sample%s %s\n", index, marker, strings.TrimSpace(ascii))
+		}
+		if !strings.HasPrefix(reply.String(), "[1] ") {
+			http.Error(w, "missing first source row", http.StatusBadRequest)
+			return
 		}
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"[1] \"}}]}\n\n")
 		w.(http.Flusher).Flush()
@@ -74,18 +99,42 @@ func TestHiddenWebViewSoak(t *testing.T) {
 	opts := NewOptions(app, os.DirFS("../../frontend/dist"), store)
 	require.Equal(t, cfg.LowMemoryMode, opts.Windows.WebviewGpuIsDisabled)
 	require.Equal(t, server.URL, app.cfg.BaseURL)
-	app.syncOCRWorker(app.cfg)
-	opts.OnStartup = func(ctx context.Context) { app.ctx = ctx }
+	stage := os.Getenv("SNAPTRANS_TEST_WARM_STAGE")
+	switch stage {
+	case "", "capture":
+		// Keep the fixture's unstarted worker for the on-demand benchmark.
+		app.syncOCRWorker(app.cfg)
+	case "startup", "launch":
+		app.closeOCRWorker()
+	default:
+		t.Fatalf("unknown warm-up stage %q", stage)
+	}
+	var launched time.Time
+	opts.OnStartup = func(ctx context.Context) {
+		app.ctx = ctx
+		t.Logf("stage=%s startup after %v", stage, time.Since(launched))
+		if stage == "startup" {
+			app.syncOCRWorker(app.cfg)
+		}
+	}
 	opts.OnShutdown = nil
 	opts.AlwaysOnTop = false
 	opts.Windows.WebviewUserDataPath = testWebViewProfile(t)
 	done := make(chan error, 1)
 	opts.OnDomReady = func(ctx context.Context) {
 		defer wr.Quit(ctx)
+		t.Logf("DOM ready after %v", time.Since(launched))
 		sample := capture.Result{Frame: frame, ImageBytes: raw, Width: 1920, Height: 1080}
-		done <- exerciseWebView(ctx, app, sample, n, t.Logf)
+		done <- exerciseWebView(ctx, app, sample, n, launched, t.Logf)
 	}
-	require.NoError(t, wails.Run(opts))
+	defer slog.SetDefault(slog.Default())
+	launched = time.Now()
+	if stage == "launch" {
+		require.NoError(t, app.run(opts, wails.Run))
+	} else {
+		app.initLog()
+		require.NoError(t, wails.Run(opts))
+	}
 	select {
 	case err := <-done:
 		require.NoError(t, err)
@@ -96,7 +145,7 @@ func TestHiddenWebViewSoak(t *testing.T) {
 	t.Logf("cycles=%d local_streams=%d", n, requests.Load())
 }
 
-func exerciseWebView(ctx context.Context, app *App, sample capture.Result, n int, logf func(string, ...any)) error {
+func exerciseWebView(ctx context.Context, app *App, sample capture.Result, n int, launched time.Time, logf func(string, ...any)) error {
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		app.mu.Lock()
@@ -110,6 +159,7 @@ func exerciseWebView(ctx context.Context, app *App, sample capture.Result, n int
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	logf("Vue ready after %v", time.Since(launched))
 	events := make(chan string, 8)
 	defer wr.EventsOn(ctx, "test-cycle", func(args ...any) { events <- fmt.Sprint(args...) })()
 	expect := func(want string) error {
@@ -130,8 +180,8 @@ func exerciseWebView(ctx context.Context, app *App, sample capture.Result, n int
 	defer wr.EventsOn(ctx, "ocr-start", func(_ ...any) { started <- time.Now() })()
 	delays := make([]time.Duration, 0, n)
 	type timing struct {
-		release, token time.Duration
-		streaming      bool
+		release, token, elapsed time.Duration
+		streaming               bool
 	}
 	first := make(chan timing, 1)
 	defer wr.EventsOn(ctx, "test-first", func(args ...any) {
@@ -142,7 +192,7 @@ func exerciseWebView(ctx context.Context, app *App, sample capture.Result, n int
 		token, ok2 := args[1].(float64)
 		streaming, ok3 := args[2].(bool)
 		if ok1 && ok2 && ok3 {
-			first <- timing{time.Duration(release) * time.Microsecond, time.Duration(token) * time.Microsecond, streaming}
+			first <- timing{time.Duration(release) * time.Microsecond, time.Duration(token) * time.Microsecond, time.Since(launched), streaming}
 		}
 	})()
 	releaseTimes, tokenTimes := make([]time.Duration, 0, n), make([]time.Duration, 0, n)
@@ -165,9 +215,29 @@ func exerciseWebView(ctx context.Context, app *App, sample capture.Result, n int
 			return fmt.Errorf("capture %d rejected", i)
 		}
 		app.warmCaptureOCR("translate", id)
+		// Reproduce a shortcut in the interval before the listener handshake.
+		// The hidden driver is installed first to prevent any visible window.
+		early := i == 1 && os.Getenv("SNAPTRANS_TEST_EARLY_CAPTURE") == "1"
+		if early {
+			app.mu.Lock()
+			app.frontendReady = false
+			app.mu.Unlock()
+		}
 		published := time.Now()
 		app.publishCapture(sample, "translate", id, "", published)
 		app.finishCapture(id)
+		if early {
+			app.mu.Lock()
+			queued := app.pendingCapture != nil && app.pendingCapture.CaptureID == id && app.captureEmittedAt.IsZero()
+			app.mu.Unlock()
+			if !queued {
+				return fmt.Errorf("early capture was not queued")
+			}
+			if err := app.FrontendReady(); err != nil {
+				return err
+			}
+			logf("released early capture after simulated startup handshake")
+		}
 		if err := expect(strconv.Itoa(i)); err != nil {
 			return err
 		}
@@ -179,6 +249,9 @@ func exerciseWebView(ctx context.Context, app *App, sample capture.Result, n int
 		}
 		select {
 		case measurement := <-first:
+			if i == 1 {
+				logf("launch to first DOM event: %v", measurement.elapsed)
+			}
 			releaseTimes = append(releaseTimes, measurement.release)
 			tokenTimes = append(tokenTimes, measurement.token)
 			if measurement.streaming {
@@ -200,12 +273,28 @@ func exerciseWebView(ctx context.Context, app *App, sample capture.Result, n int
 			logf("cycles=%d", i)
 		}
 	}
+	if os.Getenv("SNAPTRANS_TEST_EDITOR") == "1" {
+		// Exercise the async editor through Wails' production asset server.
+		_, id, ok := app.beginCapture()
+		if !ok {
+			return fmt.Errorf("editor capture rejected")
+		}
+		app.publishCapture(sample, "screenshot", id, "", time.Now())
+		app.finishCapture(id)
+		if err := expect("editor"); err != nil {
+			return err
+		}
+		if err := app.HideWindow(); err != nil {
+			return err
+		}
+		logf("screenshot editor toolbar loaded")
+	}
 	reportLatency(logf, "publish to OCR start (synthetic drag)", delays)
 	reportLatency(logf, "release to first DOM text", releaseTimes)
 	reportLatency(logf, "first content token to DOM text", tokenTimes)
 	logf("text rendered before completion: %d/%d", streamed, n)
-	if os.Getenv("SNAPTRANS_TEST_SPLIT_STREAM") == "1" && streamed == 0 {
-		return fmt.Errorf("all cycles waited for the end of the stream")
+	if os.Getenv("SNAPTRANS_TEST_SPLIT_STREAM") == "1" && streamed*10 < n*9 {
+		return fmt.Errorf("only %d/%d cycles rendered before the end of the stream", streamed, n)
 	}
 	return nil
 }
@@ -222,6 +311,7 @@ const webViewDriver = `(()=>{
  const translate=api.TranslateRegion;
  api.TranslateRegion=(r,...args)=>translate({...r,refresh:true},...args);
  const find=id=>document.querySelector('[data-testid="'+id+'"]');
+ const marker=id=>"sample"+String(id).replace(/\d/g,d=>String.fromCharCode(97+Number(d)));
  let phase="ready",cycle=0,released=0,tokenAt=0,measured=false,complete=false;
  window.runtime.EventsOn("translation-token",e=>{if(!tokenAt&&e.token.includes("sample"))tokenAt=performance.now()});
  window.runtime.EventsOn("translation-done",()=>{complete=true});
@@ -236,7 +326,10 @@ const webViewDriver = `(()=>{
         mouse("mousemove",right,innerHeight-1);
         measured=false;complete=false;tokenAt=0;released=performance.now();
         mouse("mouseup",right,innerHeight-1);
-    } else if(phase==="running"&&find("result-panel")?.textContent.includes("sample"+(cycle+1))){
+    } else if(phase==="running"&&find("screenshot-toolbar")){
+        phase="editor";
+        send("editor");
+    } else if(phase==="running"&&find("result-panel")?.textContent.includes(marker(cycle+1))){
         if(!measured){
           const now=performance.now();
           if(!tokenAt) return send("content token missing");

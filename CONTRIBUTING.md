@@ -48,6 +48,87 @@ window sizes. Its ten summaries report the smallest scroll area at each size.
 It fails if the save button is hidden, a control overflows horizontally or
 less than 150 CSS pixels remain for settings content.
 
+### Small text and overlay checks
+
+With Vite running as above, open a fresh CLI session and render invented
+documents in Chrome. The Go test uses the bundled OCR engine offline.
+
+```powershell
+$env:SNAPTRANS_QUALITY_DIR = (New-Item -ItemType Directory -Force output/playwright/quality11).FullName
+$env:SNAPTRANS_OCR_EXE = (Resolve-Path ./build/bin/RapidOCR-json_v0.2.0/RapidOCR-json.exe).Path
+npx.cmd --yes --package @playwright/cli playwright-cli --session=snap-quality open http://127.0.0.1:5193 --browser=chrome
+npx.cmd --yes --package @playwright/cli playwright-cli --session=snap-quality run-code --filename=scripts/render-ocr-samples.js
+New-Item -ItemType Directory -Force output/playwright/quality15, output/playwright/quality17, output/playwright/quality18 | Out-Null
+npx.cmd --yes --package @playwright/cli playwright-cli --session=snap-quality run-code --filename=scripts/check-overlay-quality.js
+npx.cmd --yes --package @playwright/cli playwright-cli --session=snap-quality run-code --filename=scripts/check-table-overlay.js
+npx.cmd --yes --package @playwright/cli playwright-cli --session=snap-quality close
+go test -count=1 -v -run '^TestLocal(SmallText|Gradient)Quality$' ./internal/ocr
+# Optional. Use Windows stock backgrounds locally with the synthetic schedule.
+$env:SNAPTRANS_GLYPH_DIR = (New-Item -ItemType Directory -Force build/benchmarks/preview18/glyphs).FullName
+pwsh -NoProfile -File scripts/render-ocr-symbols.ps1 -OutputDirectory $env:SNAPTRANS_GLYPH_DIR
+go test -count=1 -v -run '^TestLocal(GlyphQuality|AmountNeedsExactDigitsAndPrefix)$' ./internal/ocr
+$env:SNAPTRANS_PHOTO_DIR = Join-Path $env:WINDIR Web
+go test -count=1 -v -run '^TestLocalPhotoQuality$' ./internal/ocr
+$env:SNAPTRANS_CLEARTYPE_DIR = (New-Item -ItemType Directory -Force output/playwright/quality12/cleartype).FullName
+pwsh -NoProfile -File scripts/render-ocr-cleartype.ps1 -OutputDirectory $env:SNAPTRANS_CLEARTYPE_DIR
+$env:SNAPTRANS_TINY_DIR = (New-Item -ItemType Directory -Force output/playwright/quality13/tiny).FullName
+pwsh -NoProfile -File scripts/render-ocr-cleartype.ps1 -Tiny -OutputDirectory $env:SNAPTRANS_TINY_DIR
+$env:SNAPTRANS_FIELDS_DIR = (New-Item -ItemType Directory -Force output/playwright/quality14/fields).FullName
+pwsh -NoProfile -File scripts/render-ocr-cleartype.ps1 -Fields -OutputDirectory $env:SNAPTRANS_FIELDS_DIR
+$env:SNAPTRANS_PRICES_DIR = (New-Item -ItemType Directory -Force output/playwright/quality15/prices).FullName
+pwsh -NoProfile -File scripts/render-ocr-cleartype.ps1 -Prices -OutputDirectory $env:SNAPTRANS_PRICES_DIR
+go test -count=1 -v -run '^TestLocal(ClearTypeQuality|TinyClearType|TinySingleLines|NumericFields|TinyPrices)$' ./internal/ocr
+```
+
+The field suite renders one fictional invoice in three fonts, three sizes
+and four palettes. It verifies the identifier, amount, date and time on their
+own rows. The tiny-price fixture adds 12 images of a second invoice to check
+currency suffixes. The dark table test uses simulated streaming events and a private
+clipboard. It checks partial and altered numbers and compares exported pixels
+at five display scales.
+
+Use Microsoft YaHei, Microsoft YaHei UI, Calibri, Segoe UI and Arial on Windows. Compare the
+first and final reads of the same pixels against 149 expected lines and cells
+across 21 images. Whitespace is ignored. Check order and box placement, keep
+the blank image empty and allow one mismatch on each of the two hardest
+Chinese samples. Font rasterization can vary between machines. The overlay
+check injects local events and tests text contrast, wrapping, horizontal
+expansion, clipping, numeric columns, divider clearance and the full-text
+dialog at five scales. It also compares exported pixels around icons and
+amounts using an in-memory clipboard. The separate ClearType test uses
+PowerShell 7 to render 60 lines across four palettes and three font sizes.
+The tiny-text set adds 120 lines in Segoe UI and Microsoft YaHei UI, plus
+ten single-line selections from those images. The gradient check uses the
+browser-rendered schedule as a mask for 18 synthetic backgrounds, including
+ten with horizontal ripples. The long paragraph check inspects the bottom
+right corner of the expanded region on screen and in the copied PNG.
+Run the same fixture and cycle count when comparing WebView latencies.
+Large uniform margins are omitted only for OCR, so include both sparse
+and dense selections when evaluating speed.
+
+### Optional desktop Excel check
+
+On Windows with desktop Excel and the three fonts installed, run the following
+from the repository root. The renderer starts a separate Excel instance,
+creates an unsaved workbook with fictional values and captures only its
+worksheet window off-screen. The PNG files are local test artifacts.
+Keep Excel's green corner markers for numbers stored as text enabled to
+exercise marker detection. The reference run used 96 DPI and Excel 2010.
+
+```powershell
+$env:SNAPTRANS_OCR_EXE = (Resolve-Path ./build/bin/RapidOCR-json_v0.2.0/RapidOCR-json.exe).Path
+foreach ($font in 'Calibri','Arial','Verdana') {
+    $env:SNAPTRANS_EXCEL_DIR = (New-Item -ItemType Directory -Force "build/benchmarks/excel/$font").FullName
+    pwsh -NoProfile -File scripts/render-ocr-excel.ps1 -Fixture $font -OutputDirectory $env:SNAPTRANS_EXCEL_DIR
+    go test -count=1 -v -run '^TestLocalExcelQuality$' ./internal/ocr
+}
+```
+
+Each workbook uses different products, codes and amounts. The test checks
+one box per cell using its centre, and measures exact text (case-sensitive,
+ignoring whitespace) in three styles at 70%, 85%, 100% and 125% worksheet
+zoom. Font rendering, Excel versions and regional settings may affect scores.
+
 ### Native window check (Windows)
 
 Run `scripts/desktop-smoke.ps1 -Automated` for the desktop regression suite.
@@ -125,6 +206,24 @@ asset URLs are released. It records the Go heap after collection and the
 goroutine count every 30 cycles. WebView2 and native OCR process memory are
 outside those measurements. Both checks use synthetic inputs only.
 
+### Model verification and crop preparation
+
+Use the bundled engine. The first benchmark verifies the executable,
+the original models and an already populated cache on every iteration.
+The second compares PNG preparation for identical sparse 1920 × 1080
+selections. Neither starts OCR or sends a request to a translation service.
+
+```powershell
+$env:SNAPTRANS_OCR_EXE = (Resolve-Path ./build/bin/RapidOCR-json_v0.2.0/RapidOCR-json.exe).Path
+go test -run '^$' -bench '^Benchmark(VerifyStockCache|SparseSelectionPNG)$' -benchmem -benchtime=11x -count=3 ./internal/ocr
+```
+
+When changing model metadata, update each stock model's configured digest
+from its verified source bytes with the new metadata appended. Run
+`go test -count=1 -run '^TestLocalStockProfileChecksums$' ./internal/ocr`
+with the variable above set. A missing or outdated digest falls back to
+the source-derived cache location and a full cache check.
+
 ### Cold starts and fresh selections
 
 Keep the image and executable variables above. Use a synthetic fixture with
@@ -143,6 +242,25 @@ the crop, fingerprint, PNG, startup and OCR. They exclude selection time, the
 WebView and translation. The report includes the first sample, median, P95,
 maximum and count at or above one second. Use at least 20 pairs per size and
 alternate build order when comparing versions.
+
+### Large selections
+
+Use the same synthetic PNG and engine paths as above. The benchmark covers
+1920 × 1080 and 3840 × 2160 offset views with repeated rows and gradients.
+The opt-in test uses real local OCR on an offset 4K selection, compares all
+text and normalized boxes with an uncompressed reference, then repeats each
+selection under a different capture ID without clearing the result cache.
+
+```powershell
+go test -run '^TestLargeSelection' -bench '^BenchmarkLargeSelection$' -benchmem -benchtime=7x ./internal/desktop
+$env:SNAPTRANS_4K_SAMPLES = '20'
+go test -count=1 -timeout=4m -v -run '^TestLocal4KSelection$' ./internal/desktop
+```
+
+In the local log, `window_startup_ms` and `frontend_ready_ms` are elapsed
+times from the start of the window runner. They overlap OCR startup.
+`crop_ms` includes `fingerprint_ms`. Compare these with `prepare_ms` and
+`recognize_ms` from the OCR engine before attributing a delay to translation.
 
 ### Longer runs
 
@@ -181,6 +299,17 @@ go test -tags production -count=1 -timeout=3m -v -run '^TestHiddenWebViewSoak$' 
 $env:SNAPTRANS_TEST_ALTERNATE_REGIONS = '1'
 go test -tags production -count=1 -timeout=3m -v -run '^TestHiddenWebViewSoak$' ./internal/desktop
 ```
+
+For a launch comparison, set `SNAPTRANS_WEBVIEW_SOAK` to 1 and repeat the
+command in fresh processes, alternating `SNAPTRANS_TEST_WARM_STAGE` between
+`startup` (previous OnStartup timing) and `launch` (current application).
+The default `capture` keeps the original on-demand test. The log separates
+the startup callback, DOM readiness, Vue readiness and first translated text.
+Set `SNAPTRANS_TEST_EDITOR=1` to select another region after the last cycle
+and verify that the production asset server loads the editor toolbar.
+Set `SNAPTRANS_TEST_EARLY_CAPTURE=1` to delay the first capture's readiness
+signal in the hidden driver, exercising the startup queue without reading a
+real desktop. Leave this flag unset for normal latency measurements.
 
 The first run forces OCR on every capture. The second alternates between
 two rectangles using the normal OCR cache, with no history store attached.

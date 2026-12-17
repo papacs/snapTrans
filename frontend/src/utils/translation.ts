@@ -1,9 +1,11 @@
 import type { OCRBlock } from "./selection";
+import { changedNumericFields } from "./numeric-fields";
 
 export interface ParsedTranslationOutput {
   hasIndexedEntries: boolean;
   indexed: Record<number, string>;
   lines: string[];
+  retained?: Set<number>;
 }
 
 export type TranslationDirection = "to-zh" | "to-en" | "to-th";
@@ -33,7 +35,7 @@ export function parseTranslationOutput(rawText: string, regionCount?: number): P
     }
 
     const indexedLine = parseIndexedLine(cleaned);
-    if (regionCount !== undefined && /^(?:\[\d*(?:\]|$)|\d+[.)、:：-])/.test(cleaned)) {
+    if (regionCount !== undefined && /^(?:\[\d*(?:\]|$)|\d+[.)、:：-](?!\d))/.test(cleaned)) {
       // A partial/empty wire ID must not turn the following row into a
       // positional replacement; unknown IDs cannot enter copy/full text.
       hasRegionIndices = true;
@@ -55,6 +57,23 @@ export function parseTranslationOutput(rawText: string, regionCount?: number): P
   };
 }
 
+// Re-evaluate the latest row on each stream update. A partial price can
+// become valid on the next token or when a provider repairs a previous ID.
+export function parseRegionTranslation(raw: string, blocks: OCRBlock[]): ParsedTranslationOutput {
+  const parsed = parseTranslationOutput(raw, blocks.length || undefined);
+  if (!blocks.length || (!parsed.hasIndexedEntries && parsed.lines.length !== blocks.length)) return parsed;
+  const values = parsed.hasIndexedEntries ? parsed.indexed : parsed.lines;
+  for (const key of Object.keys(values)) {
+    const index = Number(key) - (parsed.hasIndexedEntries ? 1 : 0);
+    const source = blocks[index]?.text;
+    if (source && changedNumericFields(source, values[Number(key)]!)) {
+      (parsed.retained ??= new Set()).add(index);
+      values[Number(key)] = source;
+    }
+  }
+  return parsed;
+}
+
 export function translationForOCRBlock(
   blockIndex: number,
   block: OCRBlock,
@@ -62,6 +81,7 @@ export function translationForOCRBlock(
   blockCount: number,
   direction: TranslationDirection = "to-zh"
 ): string {
+  if (parsed.retained?.has(blockIndex)) return "";
   const candidate = candidateForBlock(blockIndex, parsed, blockCount);
   if (!isTrustedReplacement(block.text, candidate, direction)) {
     return "";
@@ -133,7 +153,7 @@ function cleanTranslationLine(line: string): string {
 }
 
 function parseIndexedLine(line: string): { index: number; text: string } | null {
-  const match = line.match(/^(?:\[(\d+)\]|(\d+)[.)、:：-])\s*(.*)$/);
+  const match = line.match(/^(?:\[(\d+)\]|(\d+)[.)、:：-](?!\d))\s*(.*)$/);
   if (!match) {
     return null;
   }

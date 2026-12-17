@@ -48,6 +48,20 @@ func CropForOCRContext(ctx context.Context, frame image.Image, rect image.Rectan
 	return target, nil
 }
 
+// EnlargeForOCR doubles a bounded OCR input without cropping its edges.
+// It uses the same pixel centers as the original selection.
+func EnlargeForOCR(ctx context.Context, src image.Image) (*image.RGBA, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rect := src.Bounds()
+	dst := image.NewRGBA(image.Rect(0, 0, rect.Dx()*2, rect.Dy()*2))
+	if err := scaleBilinear(ctx, dst, src, rect); err != nil {
+		return nil, err
+	}
+	return dst, nil
+}
+
 // scaleBilinear resizes the srcRect region of src into target using
 // bilinear interpolation with center-aligned source coordinates.
 func scaleBilinear(ctx context.Context, target *image.RGBA, src image.Image, srcRect image.Rectangle) error {

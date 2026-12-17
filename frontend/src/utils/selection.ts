@@ -465,7 +465,154 @@ export function sampleCanvasColors(canvas: HTMLCanvasElement | null, cssRect: Re
   const sample = sampleCanvasImageData(canvas, cssRect);
   const background = sample && colorFromImageData(sample.data);
   const foreground = sample && background ? foregroundFromImageData(sample.data, background) : null;
-  return { background, foreground };
+  const insets = sample && background ? ruleInsets(sample, cssRect, background) : undefined;
+  return { background, foreground, insets };
+}
+
+export interface RuleInsets {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  align?: "left" | "right";
+  inkHeight?: number;
+  multiline?: boolean;
+}
+
+// OCR boxes sometimes include the edge of a table cell. Reuse the palette
+// sample and inspect only the first few CSS pixels of each edge.
+function ruleInsets(sample: ImageData, rect: Rect, bg: SampledColor): RuleInsets | undefined {
+  const { data, width, height } = sample;
+  if (rect.width < 12 || rect.height < 10 || !width || !height) return;
+  function edge(vertical: boolean, reverse: boolean) {
+    const span = vertical ? height : width;
+    const depth = vertical ? width : height;
+    const scale = depth / (vertical ? rect.width : rect.height);
+    const limit = Math.min(Math.ceil(3 * scale), Math.floor(depth / 5));
+    // At fractional DPI the anti-aliased edges of two rules blend at
+    // their intersection. Compare the straight section between corners.
+    const corner = Math.min(Math.ceil(2 * scale), Math.floor(span / 6));
+    const tolerance = Math.floor((span - 2 * corner) * .05);
+    let inset = 0;
+    for (let n = 0; n < limit; n++) {
+      const offset = reverse ? depth - 1 - n : n;
+      const start = vertical ? offset : offset * width;
+      const step = vertical ? width : 1;
+      const mid = 4 * (start + Math.floor(span / 2) * step);
+      const r = data[mid], g = data[mid + 1], b = data[mid + 2];
+      if (Math.max(Math.abs(r - bg.red), Math.abs(g - bg.green), Math.abs(b - bg.blue)) <= 6) continue;
+      let misses = 0;
+      for (let j = corner; j < span - corner; j++) {
+        const i = 4 * (start + j * step);
+        if (data[i + 3] < 250 || Math.abs(r - data[i]) > 6 || Math.abs(g - data[i + 1]) > 6 || Math.abs(b - data[i + 2]) > 6) {
+          if (++misses > tolerance) break;
+        }
+      }
+      if (misses <= tolerance) inset = n + 1;
+    }
+    return Math.ceil(inset / scale);
+  }
+  const left = edge(true, false), right = edge(true, true);
+  const top = edge(false, false), bottom = edge(false, true);
+  if (!(left || right || top || bottom)) return;
+  const edges: RuleInsets = { left, right, top, bottom };
+  if ((left || right) && (top || bottom) && rect.height <= 64) {
+    measureCellInk(sample, rect, bg, edges);
+  }
+  return edges;
+}
+
+// A full cell can be twice as tall as its text. Match the original ink
+// height and keep the dominant horizontal alignment when it is unambiguous.
+function measureCellInk(sample: ImageData, rect: Rect, bg: SampledColor, edges: RuleInsets) {
+  const { data, width, height } = sample;
+  const sx = width / rect.width, sy = height / rect.height;
+  let minX = width, maxX = -1, minY = height, maxY = -1;
+  const bands: number[] = [];
+  let bandStart = -1;
+  for (let y = Math.ceil(edges.top * sy); y < height - Math.ceil(edges.bottom * sy); y++) {
+    for (let x = Math.ceil(edges.left * sx); x < width - Math.ceil(edges.right * sx); x++) {
+      const i = 4 * (y * width + x);
+      if (data[i+3] < 250 || Math.max(Math.abs(data[i] - bg.red), Math.abs(data[i+1] - bg.green), Math.abs(data[i+2] - bg.blue)) < 32) continue;
+      // Tiny gaps within a glyph (including diacritics) belong to the same line.
+      if (bandStart < 0 || y - maxY - 1 >= Math.ceil(2 * sy)) {
+        if (bandStart >= 0) bands.push((maxY - bandStart + 1) / sy);
+        bandStart = y;
+      }
+      minX = Math.min(x, minX);
+      maxX = Math.max(x, maxX);
+      minY = Math.min(y, minY);
+      maxY = y;
+    }
+  }
+  if (bandStart >= 0) bands.push((maxY - bandStart + 1) / sy);
+  let ink = (maxY - minY + 1) / sy;
+  // A merged cell may span two or three ordinary rows. Use the height of
+  // the actual lines, excluding the empty leading between them.
+  if (bands.length >= 2 && bands.length <= 3 && Math.min(...bands) >= 6 &&
+      Math.max(...bands) <= 1.6 * Math.min(...bands)) {
+    edges.multiline = true;
+    ink = bands.reduce((sum, h) => sum + h, 0) / bands.length;
+  }
+  if (ink < 6 || ink > .8 * rect.height) return;
+  edges.inkHeight = ink;
+  const left = minX / sx, right = (width - maxX - 1) / sx;
+  if (right - left > rect.height && left < rect.width / 4) {
+    edges.left = Math.max(edges.left, Math.floor(left) - 1);
+    edges.align = "left";
+  } else if (left - right > rect.height && right < rect.width / 4) {
+    edges.right = Math.max(edges.right, Math.floor(right) - 1);
+    edges.align = "right";
+  }
+}
+
+// Scan the full edge of a prospective mask. A single non-background
+// pixel (e.g. a rule or icon missed by OCR) stops expansion on that axis.
+export function blankSpaceAfter(
+  canvas: HTMLCanvasElement | null, rect: Rect, limit: number, background: SampledColor | null,
+  direction: "below" | "right",
+): number {
+  if (!canvas || !background || limit <= 0) return 0;
+  const right = direction === "right";
+  const sample = sampleCanvasImageData(canvas, right
+    ? { ...rect, x: rect.x + rect.width, width: limit }
+    : { ...rect, y: rect.y + rect.height, height: limit });
+  if (!sample?.width || !sample.height) return 0;
+  const { data, width, height } = sample;
+  const extent = right ? width : height;
+  let stop = extent;
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] < 250 || Math.abs(data[i] - background.red) > 5 ||
+        Math.abs(data[i + 1] - background.green) > 5 || Math.abs(data[i + 2] - background.blue) > 5) {
+      stop = Math.min(stop, right ? (i / 4) % width : Math.floor(i / (4 * width)));
+      if (!right || !stop) break;
+    }
+  }
+  return stop === extent ? limit : Math.max(0, Math.floor(stop * limit / extent) - (right ? 4 : 1));
+}
+
+// The pixel furthest from the background in RGB can still be hard to read
+// (e.g. a colorful icon). Keep source ink only if its contrast is sufficient.
+export function overlayPalette(background: SampledColor | null, ink: SampledColor | null): TranslationPalette {
+  const palette = translationPaletteForColor(background);
+  if (!background) return palette;
+  const linear = (byte: number) => {
+    const v = Math.round(byte) / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  const light = ({ red, green, blue }: Omit<SampledColor, "luminance">) =>
+    0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue);
+  const bg = light(background);
+  const contrast = (fg: number) => (Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05);
+  if (ink && contrast(light(ink)) >= 4.5) {
+    palette.color = `rgb(${Math.round(ink.red)}, ${Math.round(ink.green)}, ${Math.round(ink.blue)})`;
+  } else {
+    const fallback = parseInt(palette.color.slice(1), 16);
+    if (contrast(light({ red: fallback >> 16, green: (fallback >> 8) & 255, blue: fallback & 255 })) < 4.5) {
+      palette.color = contrast(0) > contrast(1) ? "#000000" : "#ffffff";
+    }
+  }
+  return palette;
 }
 
 function foregroundFromImageData(data: Uint8ClampedArray, background: SampledColor): SampledColor | null {
