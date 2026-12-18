@@ -6,5 +6,30 @@
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
   Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'none'; base-uri 'self'; form-action 'self' mailto:; frame-ancestors 'none'; upgrade-insecure-requests
 
+# Serve HTML as authored. The site CSP disallows analytics requests.
+/
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
+
+/support
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
+
+/privacy
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
+
+/terms
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
+
+/en/
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
+
+/en/support
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
+
+/en/privacy
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
+
+/en/terms
+  Cache-Control: public, max-age=0, must-revalidate, no-transform
+
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
