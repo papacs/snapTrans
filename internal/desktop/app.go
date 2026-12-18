@@ -71,10 +71,7 @@ type App struct {
 	historyStore *history.Store
 	log          *logfile.Logger
 
-	trayMu         sync.Mutex
-	captureItem    *systray.MenuItem
-	screenshotItem *systray.MenuItem
-	replyItem      *systray.MenuItem
+	tray trayMenu
 
 	mu                  sync.Mutex
 	scrollMu            sync.Mutex
@@ -320,30 +317,12 @@ func (a *App) applyConfig(next config.Config, persist bool) error {
 		return err
 	}
 
-	a.updateTrayShortcuts(next.ShortcutKey, next.ScreenshotShortcutKey)
+	if current.UILanguage != next.UILanguage {
+		a.tray.setLanguage(next.UILanguage)
+	}
 	a.syncOCRWorker(next)
 	a.prewarmTranslationConnection()
 	return nil
-}
-
-func (a *App) updateTrayShortcuts(shortcut string, screenshotShortcut string) {
-	a.trayMu.Lock()
-	item := a.captureItem
-	screenshotItem := a.screenshotItem
-	replyItem := a.replyItem
-	a.trayMu.Unlock()
-	if item != nil {
-		item.SetTitle("Capture / 框选翻译")
-	}
-	if screenshotItem != nil {
-		screenshotItem.SetTitle("Screenshot  " + screenshotShortcut)
-	}
-	if replyItem != nil {
-		a.mu.Lock()
-		shortcut := a.cfg.ReplyShortcutKey
-		a.mu.Unlock()
-		replyItem.SetTitle("Reply / 截图回复  " + shortcut)
-	}
 }
 
 func (a *App) TriggerCapture() error {
@@ -1118,63 +1097,6 @@ func (a *App) emitCaptureLocked(result capture.Result) {
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "capture-start", result)
 	}
-}
-
-func (a *App) startTray() {
-	a.trayOnce.Do(func() {
-		go systray.Run(a.onTrayReady, func() {})
-	})
-}
-
-func (a *App) onTrayReady() {
-	if len(a.trayIcon) > 0 {
-		systray.SetIcon(a.trayIcon)
-	}
-	systray.SetTitle("snapTrans")
-	systray.SetTooltip("snapTrans · Select text or capture to translate")
-
-	captureItem := systray.AddMenuItem("Capture  Alt+Q", "Start screenshot translation")
-	screenshotItem := systray.AddMenuItem("Screenshot  Alt+W", "Capture and annotate an image")
-	replyItem := systray.AddMenuItem("Reply / 截图回复  Alt+R", "Capture context and draft a reply")
-	settingsItem := systray.AddMenuItem("Settings", "Open settings")
-	restorePinsItem := systray.AddMenuItem("Unlock pins / 恢复贴钉交互", "Disable click-through on all pinned images")
-	closePinsItem := systray.AddMenuItem("Close pins / 关闭所有贴钉", "Close pinned images")
-	systray.AddSeparator()
-	quitItem := systray.AddMenuItem("Quit", "Exit snapTrans")
-
-	a.mu.Lock()
-	cfg := a.cfg
-	a.mu.Unlock()
-	captureItem.SetTitle("Capture / 框选翻译")
-	screenshotItem.SetTitle("Screenshot  " + cfg.ScreenshotShortcutKey)
-	replyItem.SetTitle("Reply / 截图回复  " + cfg.ReplyShortcutKey)
-	a.trayMu.Lock()
-	a.captureItem = captureItem
-	a.screenshotItem = screenshotItem
-	a.replyItem = replyItem
-	a.trayMu.Unlock()
-
-	go func() {
-		for {
-			select {
-			case <-captureItem.ClickedCh:
-				_ = a.TriggerCapture()
-			case <-screenshotItem.ClickedCh:
-				_ = a.TriggerScreenshot()
-			case <-replyItem.ClickedCh:
-				_ = a.TriggerReply()
-			case <-restorePinsItem.ClickedCh:
-				restoreAllPins()
-			case <-closePinsItem.ClickedCh:
-				closeAllPins()
-			case <-settingsItem.ClickedCh:
-				_ = a.ShowSettings()
-			case <-quitItem.ClickedCh:
-				_ = a.QuitApp()
-				return
-			}
-		}
-	}()
 }
 
 func (a *App) processImage(ctx context.Context, cfg config.Config, base64Crop string, direction translator.Direction, generation int) {

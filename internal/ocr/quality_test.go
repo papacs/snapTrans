@@ -168,18 +168,6 @@ func verifyClearType(t *testing.T, dir string, fonts, sizes []string, fields ...
 					}
 					continue
 				}
-				if family != "" && size == "9" && after < len(expected) {
-					// Allow only the two existing clipped readings at this size.
-					switch name {
-					case "Microsoft YaHei UI-muted-9":
-						require.GreaterOrEqual(t, after, 4)
-					case "Segoe UI-dim-9":
-						require.GreaterOrEqual(t, len(got.Blocks), 4)
-					default:
-						t.Errorf("unexpected mismatch on %s", name)
-					}
-					continue
-				}
 				require.Equal(t, len(expected), after, name)
 				require.Len(t, got.Blocks, len(expected), name)
 				for i, block := range got.Blocks {

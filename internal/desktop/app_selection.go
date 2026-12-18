@@ -54,8 +54,8 @@ func (a *App) invalidateCaptureRequestLocked() {
 	}
 }
 
-// TriggerTranslation is the global-hotkey entry. Explicit tray Capture keeps
-// its original manual-box behavior even when another app retains a selection.
+// TriggerTranslation handles the global shortcut. TriggerCapture always
+// starts a manual selection, even when another app retains selected text.
 func (a *App) TriggerTranslation() error {
 	a.cancelTextAction()
 	if a.ctx == nil {

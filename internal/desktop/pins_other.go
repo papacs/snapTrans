@@ -10,5 +10,6 @@ import (
 func showNativePin(image.Image, int, int) error {
 	return errors.New("desktop pins are only available on Windows")
 }
-func closeAllPins()   {}
-func restoreAllPins() {}
+func activePinCount() int { return 0 }
+func closeAllPins()       {}
+func restoreAllPins()     {}

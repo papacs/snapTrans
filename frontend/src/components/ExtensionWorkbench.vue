@@ -479,8 +479,8 @@ async function savePreview() {
           <p class="mb-4 text-sm leading-6 text-slate-500">
             {{
               label(
-                "拖动移动，滚轮缩放，Ctrl+滚轮调整透明度。右键开启鼠标穿透后，可从托盘恢复交互或关闭所有贴钉。",
-                "Drag to move, wheel to zoom, Ctrl+wheel for opacity. Right-click enables click-through. Use the tray to unlock or close all pins.",
+                "拖动移动，滚轮缩放，Ctrl+滚轮调整透明度。右键开启鼠标穿透后，可在“设置 → 效率工具”恢复交互或关闭所有贴钉。",
+                "Drag to move, wheel to zoom, Ctrl+wheel for opacity. Right-click enables click-through. Use Settings → Productivity to unlock or close all pins.",
               )
             }}
           </p>

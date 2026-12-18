@@ -156,7 +156,7 @@ func pinWindowProc(hwnd win.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 	case win.WM_RBUTTONUP:
 		menu := win.CreatePopupMenu()
 		defer win.DestroyMenu(menu)
-		labels := []string{"鼠标穿透 / Click-through (托盘恢复)", "恢复原尺寸 / Original size", "关闭贴钉 / Close", "拖动移动 · 滚轮缩放 · Ctrl+滚轮透明度"}
+		labels := []string{"鼠标穿透 / Click-through (设置 → 效率工具)", "恢复原尺寸 / Original size", "关闭贴钉 / Close", "拖动移动 · 滚轮缩放 · Ctrl+滚轮透明度"}
 		for i, label := range labels {
 			flags := uintptr(0)
 			if i == 3 {
@@ -225,6 +225,8 @@ func readPinSuggestedRect(address uintptr) (win.RECT, bool) {
 	err := windows.ReadProcessMemory(windows.CurrentProcess(), address, (*byte)(unsafe.Pointer(&rect)), size, &read)
 	return rect, err == nil && read == size && rect.Right > rect.Left && rect.Bottom > rect.Top
 }
+func activePinCount() int { return len(pinSlots) }
+
 func closeAllPins() {
 	pinWindows.Range(func(key, value any) bool { win.PostMessage(key.(win.HWND), win.WM_CLOSE, 0, 0); return true })
 }

@@ -38,10 +38,23 @@ func renderSystemGlyphs() []glyphShape {
 	win.SetTextColor(dc, 0xffffff)
 	win.SetBkMode(dc, win.TRANSPARENT)
 	var shapes []glyphShape
-	for _, name := range []string{"Segoe UI", "Arial", "Microsoft YaHei UI"} {
+	// Compare standalone currency signs against their closest letter shapes
+	// too. Full-width yen often falls back to a different Windows typeface.
+	const common = "0123456789€£¥$%+SZABOQIlETGLFRCgbsz"
+	for _, face := range []struct {
+		name, chars string
+		height      int32
+		standalone  bool
+	}{
+		{"Segoe UI", common, 100, false},
+		{"Arial", common, 100, false},
+		{"Microsoft YaHei UI", common, 100, false},
+		{"SimSun", "￥ＹY", 100, true},
+		{"Arial", "€CE3Y", 128, true},
+	} {
 		for _, weight := range []int32{win.FW_NORMAL, win.FW_BOLD} {
-			f := win.LOGFONT{LfHeight: -100, LfWeight: weight, LfQuality: win.ANTIALIASED_QUALITY}
-			for i, c := range name {
+			f := win.LOGFONT{LfHeight: -face.height, LfWeight: weight, LfQuality: win.ANTIALIASED_QUALITY}
+			for i, c := range face.name {
 				f.LfFaceName[i] = uint16(c)
 			}
 			font := win.CreateFontIndirect(&f)
@@ -51,7 +64,7 @@ func renderSystemGlyphs() []glyphShape {
 			prev := win.SelectObject(dc, win.HGDIOBJ(font))
 			if prev != 0 {
 				// Include confusable letters so ambiguous symbols do not become numbers.
-				for _, r := range "0123456789€£¥$%+SZABOQIlETGLFRCgbsz" {
+				for _, r := range face.chars {
 					clear(pixels)
 					ch := uint16(r)
 					if !win.TextOut(dc, 8, 0, &ch, 1) || !win.GdiFlush() {
@@ -62,7 +75,15 @@ func renderSystemGlyphs() []glyphShape {
 					}
 					boxes := glyphBoxes(mask)
 					if len(boxes) == 1 {
-						shapes = append(shapes, shapeOf(mask, boxes[0], r))
+						switch r {
+						case '￥':
+							r = '¥'
+						case 'Ｙ':
+							r = 'Y'
+						}
+						shape := shapeOf(mask, boxes[0], r)
+						shape.standalone = face.standalone
+						shapes = append(shapes, shape)
 					}
 				}
 				win.SelectObject(dc, prev)

@@ -26,7 +26,7 @@ func TestLocalGlyphQuality(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(dir, "lines.txt"))
 	require.NoError(t, err)
 	labels := strings.Split(strings.TrimSpace(strings.ReplaceAll(string(data), "\r", "")), "\n")
-	require.Len(t, labels, 36)
+	require.GreaterOrEqual(t, len(labels), 36) // older fixtures omit the final letter controls
 	worker := NewRapidOCRWorker(os.Getenv("SNAPTRANS_OCR_EXE"), 15*time.Second)
 	defer worker.Close()
 	require.NoError(t, worker.Start(ctx))
@@ -41,6 +41,11 @@ func TestLocalGlyphQuality(t *testing.T) {
 				require.NoError(t, err)
 				got, err := worker.RunImage(ctx, ImageFromBytes(data))
 				require.NoError(t, err)
+				if i >= 36 {
+					require.NotContains(t, normalized(got.Text), "¥", name)
+					require.NotContains(t, got.Text, "€", name)
+					continue
+				}
 				group := 3
 				switch {
 				case i < 10:
@@ -66,6 +71,7 @@ func TestLocalGlyphQuality(t *testing.T) {
 			}
 		}
 	}
+	t.Logf("checked %d additional currency lookalikes", 6*(len(labels)-36))
 	t.Logf("digits, symbols, amounts, controls: %v of %v", correct, total)
 	require.GreaterOrEqual(t, correct[0], 58)
 	require.GreaterOrEqual(t, correct[1], 30)

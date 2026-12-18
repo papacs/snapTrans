@@ -71,8 +71,12 @@ func TestNativePinSmoke(t *testing.T) {
 		t.Logf("pin moved to %v in work area %v", actual, display.Work)
 	}
 	win.SetWindowLong(hwnd, win.GWL_EXSTYLE, win.GetWindowLong(hwnd, win.GWL_EXSTYLE)|win.WS_EX_TRANSPARENT)
-	restoreAllPins()
+	app := NewApp(nil)
+	t.Cleanup(app.lifetimeStop)
+	require.Equal(t, 1, app.ActivePinCount())
+	app.RestorePins()
 	require.Eventually(t, func() bool { return win.GetWindowLong(hwnd, win.GWL_EXSTYLE)&win.WS_EX_TRANSPARENT == 0 }, time.Second, 10*time.Millisecond)
-	closeAllPins()
+	app.ClosePins()
+	require.Eventually(t, func() bool { return app.ActivePinCount() == 0 }, time.Second, 10*time.Millisecond)
 	require.Eventually(t, func() bool { result, _, _ := user32.NewProc("IsWindow").Call(uintptr(hwnd)); return result == 0 }, time.Second, 10*time.Millisecond)
 }

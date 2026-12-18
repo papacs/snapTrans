@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   blankSpaceAfter,
   overlayPalette,
+  selectedTextPalette,
 	clampPointToBounds,
 	fitTranslationFontSize,
 	fontSizeForOCRBlock,
@@ -393,6 +394,29 @@ describe("sampleCanvasColors", () => {
       expect(blankSpaceAfter(canvas, rect, 20, bg, "right")).toBe(0);
     }
     expect(blankSpaceAfter(null, rect, 24, bg, "below")).toBe(0);
+  });
+
+  it("checks the actual selected-text background before using source ink", () => {
+    const sampled = { background: { red: 25, green: 25, blue: 25, luminance: .1 }, foreground: null };
+    const faint = selectedTextPalette({ background: "#ffffff", foreground: "#f8f8f8" }, sampled);
+    expect(faint.backgroundColor).toBe("rgba(255, 255, 255, 1)");
+    expect(faint.color).toBe("#0f172a");
+    expect(selectedTextPalette({ background: "#ffffff" }, sampled).color).toBe("#0f172a");
+    expect(selectedTextPalette({ background: "#ffffff", foreground: "#172033" }, sampled).color).toBe("rgb(23, 32, 51)");
+    expect(selectedTextPalette({ background: "invalid", foreground: "#141414" }, sampled).color).toBe("#f8fafc");
+  });
+
+  it("keeps exact medians for solid areas, ties and transparent pixels", () => {
+    const data = new Uint8ClampedArray(1024 * 4);
+    for (let i = 0; i < 1024; i++) data.set(i < 513 ? [18, 25, 44, 255] : [222, 221, 220, 255], 4 * i);
+    const rect = { x: 0, y: 0, width: 64, height: 16 };
+    const canvas = { ...rect, getBoundingClientRect: () => ({ ...rect, left: 0, top: 0 }),
+      getContext: () => ({ getImageData: () => ({ data }) }) } as unknown as HTMLCanvasElement;
+    expect(sampleCanvasColor(canvas, rect)).toMatchObject({ red: 18, green: 25, blue: 44 });
+    data.set([222, 221, 220, 255], 512 * 4);
+    expect(sampleCanvasColor(canvas, rect)).toMatchObject({ red: 120, green: 123, blue: 132 });
+    data[7] = 0;
+    expect(sampleCanvasColor(canvas, rect)).toMatchObject({ red: 222, green: 221, blue: 220 });
   });
 
   it("reads one rectangle and keeps the previous sorted medians and foreground", () => {

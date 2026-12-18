@@ -351,7 +351,7 @@ directory. It does not test the optional Thai pack or an external model.
 - Prefer small focused modules over a large `app.go`.
 - Add or update tests for coordinate mapping, state transitions, OCR parsing, and config behavior.
 - Use `frontend/src/services/backend.ts` as the frontend boundary for Wails calls and browser fallback behavior.
-- Keep tray actions and global hotkey behavior aligned: Capture enters selection mode, Settings opens the compact centered window, Quit terminates the app.
+- Keep the tray limited to Settings and Quit in the selected UI language. The global shortcuts still start translation, screenshot editing and reply. Manage active pins in Settings → Productivity.
 
 ## Release Checklist
 

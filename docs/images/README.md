@@ -11,6 +11,8 @@
 | settings-light.png | 浅色截图与 OCR 设置 | 当前浏览器预览，实际打开并切换分类 |
 | settings-dark.png | 深色趣味实验开关 | 当前浏览器预览，实际切换分类与主题 |
 
+仓库首页和官网分享封面使用 [中文版](../../website/assets/cover-zh.png) 和 [英文版](../../website/assets/cover-en.png)。两张 1200 × 630 的封面沿用官网排版与[湖景插画](../../website/assets/lake.svg)，文案和译文为虚构示例。应用界面截图另列于上表。
+
 ## 素材与隐私
 
 - 阅读背景是为文档自建的虚构 Fieldnotes 页面，原文与中文译文均为演示文案；不是第三方产品推荐或用户的真实阅读记录。

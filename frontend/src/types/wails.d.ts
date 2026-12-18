@@ -28,6 +28,9 @@ declare global {
           SetHistoryFavorite: (id: string, favorite: boolean) => Promise<void>;
           SaveLearningCard: (source: string, meaning: string, example: string) => Promise<void>;
           DeleteSavedEntry: (id: string) => Promise<void>;
+          ActivePinCount: () => Promise<number>;
+          RestorePins: () => Promise<void>;
+          ClosePins: () => Promise<void>;
           PinImage: (request: {image: string; x: number; y: number}) => Promise<void>;
           ExportMarkdown: (text: string) => Promise<string>;
           LoadConfig: () => Promise<AppConfig>;

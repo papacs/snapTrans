@@ -48,7 +48,7 @@ func subpixelContrast(ctx context.Context, src *image.RGBA) (bg, contrast, talle
 			if run == 1 {
 				lines++
 			}
-			if run > 9 {
+			if run > 10 {
 				return 0, 0, 0, 0
 			}
 			tallest = max(tallest, run)
@@ -60,10 +60,14 @@ func subpixelContrast(ctx context.Context, src *image.RGBA) (bg, contrast, talle
 			run = 0
 		}
 	}
-	// Allow a descender to reach nine pixels in a group of tiny lines.
-	// Keep conventional nine-pixel text on the normal recognition path.
-	if tallest == 9 && (lines < 3 || 2*inkRows > 15*lines) {
-		return 0, 0, 0, 0
+	// Faint multiline text can lose its first row at native contrast.
+	// Keep normal-contrast text on the native path unless the ninth
+	// pixel is an occasional descender among shorter lines.
+	if tallest >= 9 {
+		descender := tallest == 9 && 2*inkRows <= 15*lines
+		if lines < 3 || (!descender && max(dark, light) > 64) {
+			return 0, 0, 0, 0
+		}
 	}
 	if tallest < 5 || edges < 24 || reverse <= 2*forward || min(dark, light) != 0 || max(dark, light) < 24 {
 		return 0, 0, 0, 0

@@ -48,6 +48,11 @@ func (a *App) PinImage(request PinRequest) error {
 	return showNativePin(img, request.X, request.Y)
 }
 
+// Existing pins must remain manageable after the feature is switched off.
+func (a *App) ActivePinCount() int { return activePinCount() }
+func (a *App) RestorePins()        { restoreAllPins() }
+func (a *App) ClosePins()          { closeAllPins() }
+
 // Clamp in physical desktop coordinates, including negative monitor origins.
 func fitPinRect(x, y, w, h int, work image.Rectangle) image.Rectangle {
 	if work.Empty() || w <= 0 || h <= 0 {

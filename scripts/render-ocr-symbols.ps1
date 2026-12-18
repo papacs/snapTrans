@@ -1,8 +1,8 @@
-param([Parameter(Mandatory=$true)][string]$OutputDirectory)
+﻿param([Parameter(Mandatory=$true)][string]$OutputDirectory)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Drawing
 $root=(New-Item -ItemType Directory -Force $OutputDirectory).FullName
-$cases=@('0','1','2','3','4','5','6','7','8','9','S','Z','A','B','Q','I','中','￥','$','%','€','£','+','-','¥12.50','$48.90','€32.16','£95.07','-18.25%','+6.40%','E32.16','123.50','B95.07','O','l','-4.75')
+$cases=@('0','1','2','3','4','5','6','7','8','9','S','Z','A','B','Q','I','中','￥','$','%','€','£','+','-','¥12.50','$48.90','€32.16','£95.07','-18.25%','+6.40%','E32.16','123.50','B95.07','O','l','-4.75','Y','Ｙ','C','E','e')
 foreach($family in 'Segoe UI','Arial','Microsoft YaHei UI'){
  foreach($style in 'Regular','Bold'){
   for($i=0;$i -lt $cases.Count;$i++){

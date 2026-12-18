@@ -824,6 +824,15 @@ export async function deleteSavedEntry(id: string): Promise<void> {
   if(hasWailsBackend()){await window.go!.desktop!.App!.DeleteSavedEntry(id);return;}
   localStorage.setItem("snaptrans.history",JSON.stringify((await getHistory()).filter(e=>e.id!==id)));
 }
+export async function activePinCount(): Promise<number> {
+  return hasWailsBackend() ? window.go!.desktop!.App!.ActivePinCount() : 0;
+}
+export async function restorePins(): Promise<void> {
+  if (hasWailsBackend()) await window.go!.desktop!.App!.RestorePins();
+}
+export async function closePins(): Promise<void> {
+  if (hasWailsBackend()) await window.go!.desktop!.App!.ClosePins();
+}
 export async function pinImage(image: string, x=80, y=80): Promise<void> {
   if(hasWailsBackend()){await window.go!.desktop!.App!.PinImage({image,x:Math.round(x),y:Math.round(y)});return;}
   throw new Error("桌面贴钉仅在 Windows 应用中可用。 / Pins require the Windows desktop app.");

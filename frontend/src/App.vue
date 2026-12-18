@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Copy,
   Cpu,
+  Eye,
   FolderOpen,
   History,
   Image as ImageIcon,
@@ -30,6 +31,7 @@ import SettingsNavigation from "./components/SettingsNavigation.vue";
 import ModelSettings from "./components/ModelSettings.vue";
 import ReplyPanel from "./components/ReplyPanel.vue";
 import { settingsSections, type SettingsSection } from "./utils/settings-navigation";
+import PinControls from "./components/PinControls.vue";
 import ExtensionSettings from "./components/ExtensionSettings.vue";
 import { normalizeFeatures } from "./utils/features";
 import { clearComparisonBaseline, filterLibrary, libraryMarkdown } from "./utils/extensions";
@@ -88,6 +90,7 @@ import {
   normalizeRect,
   blankSpaceAfter,
   overlayPalette,
+  selectedTextPalette,
   sampleCanvasColors,
   selectionBadgePosition,
   wrapTranslationText,
@@ -214,6 +217,7 @@ function closeFullTranslation() {
   void nextTick(() => fullTranslationButton.value?.focus({ preventScroll: true }));
 }
 const originalPreviewHeld = ref(false);
+const originalPointer = ref<number | null>(null);
 const isDesktop = hasWailsBackend();
 const config = reactive<AppConfig>({ ...defaultConfig });
 const savedConfig = reactive<AppConfig>({ ...defaultConfig });
@@ -474,7 +478,7 @@ const hasReadableResult = computed(() => Boolean(resultRect.value && cleanTransl
   (phase.value === "streaming" || phase.value === "done" || phase.value === "partial") &&
   !settingsOpen.value && !replyOpen.value && !extensionOpen.value));
 const canViewOriginal = computed(() => hasReadableResult.value && Boolean(capture.value));
-const showsOriginal = computed(() => canViewOriginal.value && originalPreviewHeld.value);
+const showsOriginal = computed(() => canViewOriginal.value && (originalPreviewHeld.value || originalPointer.value !== null));
 watch([workflowGeneration, canViewOriginal, expandedTranslation], releaseOriginalPreview);
 const showsResultProgress = computed(
   () => phase.value === "processing" || (phase.value === "streaming" && !cleanTranslationText.value)
@@ -509,6 +513,7 @@ const reverseDirectionTitle = computed(() => {
 // Pixel colors do not change while text streams over the frozen capture.
 const sampledPaletteCache = new Map<string, {
   palette: ReturnType<typeof overlayPalette>;
+  foreground: SampledColor | null;
   background: SampledColor | null;
   insets: ReturnType<typeof sampleCanvasColors>["insets"];
 }>();
@@ -518,7 +523,7 @@ function sampleFrozenPalette(rect: Rect) {
   const cached = sampledPaletteCache.get(key);
   if (cached) return cached;
   const { background, foreground, insets } = sampleCanvasColors(canvas, rect);
-  const result = { palette: overlayPalette(background, foreground), background, insets };
+  const result = { palette: overlayPalette(background, foreground), background, foreground, insets };
   if (canvas) {
     if (sampledPaletteCache.size >= 256) sampledPaletteCache.clear();
     sampledPaletteCache.set(key, result);
@@ -562,23 +567,17 @@ const visibleNativeBackdrops = computed(() => {
  const indices=new Set(overlayLayout.value.blocks.flatMap(block=>block.indices));
  return nativeBackdrops.value.filter(mask=>indices.has(mask.index));
 });
-const styledOverlayBlocks = computed(() => {
-  const rect = resultRect.value;
-  if (!rect) return [];
-  return overlayLayout.value.blocks.map(block => {
-    const source = block.sourceBounds;
-    const { palette } = sampleFrozenPalette({
-      x: rect.x + source.x, y: rect.y + source.y,
-      width: source.width, height: source.height
-    });
-    const nativeStyle = capture.value?.selectedText ? textBlocks.value[block.indices[0]!] : undefined;
-    const validColor = (value?: string) => value && /^#[0-9a-f]{6}$/i.test(value) ? value : undefined;
-    return { ...block, palette: { ...palette, backgroundColor: validColor(nativeStyle?.background) ?? palette.backgroundColor, textShadow: "none" }, foreground: validColor(nativeStyle?.foreground) ?? palette.color };
+function styleOverlayBlock(block: OverlayBlock, rect: Rect) {
+  const source = block.sourceBounds;
+  const sampled = sampleFrozenPalette({
+    x: rect.x + source.x, y: rect.y + source.y,
+    width: source.width, height: source.height
   });
-});
-const visibleOverlayBlocks = computed(() => styledOverlayBlocks.value.map(block => ({
-  ...block,
-  style: {
+  const nativeStyle = capture.value?.selectedText ? textBlocks.value[block.indices[0]!] : undefined;
+  const colors = nativeStyle ? selectedTextPalette(nativeStyle, sampled) : sampled.palette;
+  const palette = { ...colors, textShadow: "none" };
+  const foreground = palette.color;
+  const style = {
     left: block.bounds.x + "px", top: block.bounds.y + "px",
     width: block.bounds.width + "px", height: block.height + "px",
     fontFamily: OVERLAY_FONT_FAMILY, fontSize: block.fontSize + "px", fontWeight: "400",
@@ -586,9 +585,26 @@ const visibleOverlayBlocks = computed(() => styledOverlayBlocks.value.map(block 
     display: "flex", flexDirection: "column" as const, justifyContent: block.kind === "label" ? "center" : "flex-start",
     whiteSpace: "pre" as const, overflow: "hidden", boxSizing: "border-box" as const,
     paddingLeft: block.kind === "prose" ? "1px" : "0", paddingRight: block.kind === "prose" ? "1px" : "0",
-    ...block.palette, color: block.foreground
-  }
-})));
+    ...palette, color: foreground
+  };
+  return { ...block, palette, foreground, style };
+}
+
+// Layout returns the same immutable block for a completed row. A new
+// translation, selection or geometry produces new blocks automatically.
+const styledRows = new WeakMap<OverlayBlock, ReturnType<typeof styleOverlayBlock>>();
+const visibleOverlayBlocks = computed(() => {
+  const rect = resultRect.value;
+  if (!rect) return [];
+  return overlayLayout.value.blocks.map(block => {
+    let styled = styledRows.get(block);
+    if (!styled) {
+      styled = styleOverlayBlock(block, rect);
+      styledRows.set(block, styled);
+    }
+    return styled;
+  });
+});
 const hasTextBlockLayout = computed(() => textBlocks.value.length > 0);
 const startTiming = useResultTiming(() => workflowGeneration.value, () => phase.value, () =>
   hasReadableResult.value && !showsOriginal.value && (!hasTextBlockLayout.value || visibleOverlayBlocks.value.length > 0));
@@ -813,12 +829,23 @@ function isActiveWorkflow(payload: { generation?: number }): boolean {
   return isCurrentGeneration(payload) && isResultBusy.value;
 }
 
+function holdOriginalWithPointer(event: PointerEvent): void {
+  if (event.button !== 0 || event.isPrimary === false || !canViewOriginal.value) return;
+  event.preventDefault();
+  originalPointer.value = event.pointerId;
+}
+
+function releaseOriginalPointer(event: PointerEvent): void {
+  if (event.pointerId === originalPointer.value) originalPointer.value = null;
+}
+
 function releaseOriginalPreview(): void {
+  originalPointer.value = null;
   originalPreviewHeld.value = false;
 }
 
 function onKeyUp(event: KeyboardEvent): void {
-  if (event.code === "Space" || event.key === " ") releaseOriginalPreview();
+  if (event.code === "Space" || event.key === " ") originalPreviewHeld.value = false;
 }
 
 function onKeyDown(event: KeyboardEvent): void {
@@ -1407,7 +1434,7 @@ function renderTranslatedSelectionImage(fullText = false): string | null {
     context.fillRect(mask.rect.x,mask.rect.y,mask.rect.width,mask.rect.height);
   }
   context.restore();
-  paintTranslationOverlay(context, styledOverlayBlocks.value, imageRect.width / rect.width, imageRect.height / rect.height);
+  paintTranslationOverlay(context, visibleOverlayBlocks.value, imageRect.width / rect.width, imageRect.height / rect.height);
   return encodeTemporaryPNG(target);
 }
 
@@ -1799,7 +1826,7 @@ function replyFromResult(): void {
       <div v-if="screenshotNotice && !expandedTranslation" role="status" class="absolute bottom-0 left-0 z-40 rounded bg-slate-900 px-3 py-2 text-xs text-white">{{ screenshotNotice }}</div>
       <template v-if="hasTextBlockLayout && phase !== 'error'">
         <div v-for="mask in visibleNativeBackdrops" :key="'backdrop-'+mask.index" class="pointer-events-none absolute" :style="{left:mask.rect.x+'px',top:mask.rect.y+'px',width:mask.rect.width+'px',height:mask.rect.height+'px',background:mask.background}" />
-        <div v-for="block in visibleOverlayBlocks" :key="block.key" class="absolute"
+        <div v-for="block in visibleOverlayBlocks" :key="block.key" v-memo="[block]" class="absolute"
           :style="block.style" :title="block.truncated ? block.text : undefined"
           :data-testid="block.kind === 'prose' ? 'translation-line' : 'ocr-block'">
           <span v-for="(line, index) in block.lines" :key="index" class="block shrink-0" :style="{ paddingLeft: (index > 0 ? block.indent : 0) + 'px' }">{{ line }}</span>
@@ -1874,11 +1901,21 @@ function replyFromResult(): void {
           class="whitespace-nowrap px-2 text-[11px] text-amber-800 dark:text-amber-300">
           {{ settingsLocale === 'en' ? 'Numbers differ · Original kept (' + retainedFields + ')' : '数字不一致，已保留 ' + retainedFields + ' 行原文' }}
         </span>
-        <span v-else-if="canViewOriginal" data-testid="original-preview-hint"
-          class="select-none whitespace-nowrap px-2 text-[11px]" :class="showsOriginal ? 'text-emerald-600 dark:text-emerald-300' : 'text-slate-500 dark:text-slate-400'"
-          :title="settingsLocale === 'en' ? 'Hold Space to view the original. Release to return.' : '按住空格查看原文，松开恢复译文'">
-          {{ settingsLocale === 'en' ? 'Hold Space for original' : '按住 Space 看原文' }}
-        </span>
+        <button v-if="canViewOriginal" type="button" data-testid="original-preview-hint"
+          class="inline-flex h-8 shrink-0 select-none items-center gap-1.5 rounded-md px-2 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-emerald-500"
+          :class="showsOriginal ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-zinc-800'"
+          :title="settingsLocale === 'en' ? 'Hold here or press Space to see the original' : '按住此处或空格键查看原文，松开恢复译文'"
+          :aria-label="settingsLocale === 'en' ? 'Hold to view original' : '按住查看原文'" aria-keyshortcuts="Space"
+          :aria-pressed="showsOriginal" @pointerdown="holdOriginalWithPointer" @pointerup="releaseOriginalPointer"
+          @pointercancel="releaseOriginalPointer" @pointerleave="releaseOriginalPointer"
+          @keydown.space.prevent="originalPreviewHeld = true" @keydown.enter.prevent="originalPreviewHeld = true"
+          @keyup.enter="originalPreviewHeld = false" @blur="releaseOriginalPreview" @contextmenu.prevent>
+          <Eye class="h-4 w-4" aria-hidden="true" />
+          <template v-if="!retainedFields">
+            {{ settingsLocale === 'en' ? 'Original' : '原文' }}
+            <kbd aria-hidden="true" class="rounded border border-current/20 px-1 font-sans text-[10px] leading-4">Space</kbd>
+          </template>
+        </button>
         <button v-if="hasResultTools" type="button" class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950" :title="settingsLocale==='en'?'Extension tools':'扩展工具'" :aria-label="settingsLocale==='en'?'Extension tools':'扩展工具'" data-testid="result-extensions" :disabled="isResultBusy" @click="openResultTools"><Sparkles class="h-4 w-4"/></button>
         <button type="button" class="inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950" data-testid="reply-from-result" :disabled="isResultBusy || (!sourceText.trim() && !lastImageRegion)" @click="replyFromResult"><MessageSquare class="h-3.5 w-3.5" />{{ settingsLocale === 'en' ? 'Reply' : '帮我回复' }}</button>
         <button v-if="retainedFields || overlayLayout.truncated || (usesImageInput && cleanTranslationText)" type="button" class="whitespace-nowrap px-1 text-xs font-medium text-emerald-700 dark:text-emerald-300"
@@ -2306,6 +2343,7 @@ function replyFromResult(): void {
             </section>
 
             <div v-show="settingsSection === 'productivity'" id="settings-panel-productivity" role="tabpanel" aria-labelledby="settings-tab-productivity" tabindex="0">
+              <PinControls v-if="settingsSection === 'productivity'" :locale="settingsLocale" />
               <ExtensionSettings v-model="config.features" :locale="settingsLocale" group="productivity" />
             </div>
             <div v-show="settingsSection === 'experiments'" id="settings-panel-experiments" role="tabpanel" aria-labelledby="settings-tab-experiments" tabindex="0">

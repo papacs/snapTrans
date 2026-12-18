@@ -11,9 +11,10 @@ import (
 )
 
 type glyphShape struct {
-	char   rune
-	aspect float64
-	rows   [32]uint32
+	char       rune
+	aspect     float64
+	rows       [32]uint32
+	standalone bool
 }
 
 func shapeOf(mask *image.Gray, r image.Rectangle, char rune) glyphShape {
@@ -29,7 +30,7 @@ func shapeOf(mask *image.Gray, r image.Rectangle, char rune) glyphShape {
 
 // Refuse close ties between different characters, including visually similar
 // letters. Scores are shape similarities, not model confidence estimates.
-func matchGlyph(mask *image.Gray, r image.Rectangle) (rune, float64) {
+func matchGlyph(mask *image.Gray, r image.Rectangle, standalone bool) (rune, float64) {
 	if r.Dy() < 24 || r.Dx() < 5 {
 		return 0, 0
 	}
@@ -37,6 +38,9 @@ func matchGlyph(mask *image.Gray, r image.Rectangle) (rune, float64) {
 	var char rune
 	best, next := 0., 0.
 	for _, ref := range systemGlyphs() {
+		if ref.standalone && !standalone {
+			continue
+		}
 		if sample.aspect < .8*ref.aspect || sample.aspect > 1.2*ref.aspect {
 			continue
 		}
@@ -150,7 +154,7 @@ func verifyGlyphField(ctx context.Context, src *image.RGBA, first Result) *Resul
 		return nil
 	}
 	firstBox := boxes[0]
-	char, similarity := matchGlyph(mask, firstBox)
+	char, similarity := matchGlyph(mask, firstBox, !amount)
 	if char == 0 || ctx.Err() != nil {
 		return nil
 	}
@@ -174,7 +178,7 @@ func verifyGlyphField(ctx context.Context, src *image.RGBA, first Result) *Resul
 				if box.Dy()*2 < firstBox.Dy() || box.Dy() > 2*firstBox.Dy() || box.Min.Y >= firstBox.Max.Y || box.Max.Y <= firstBox.Min.Y {
 					return nil
 				}
-				if match, _ := matchGlyph(mask, box); match != ch {
+				if match, _ := matchGlyph(mask, box, false); match != ch {
 					return nil
 				}
 			}

@@ -4,20 +4,24 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#0b0e0d" />
-    <meta name="description" content="snapTrans is a Windows screen translator: select a region, release the mouse, and local OCR plus streaming translation starts in place." />
-    <meta property="og:title" content="snapTrans — See it. Select it. Understand it." />
-    <meta property="og:description" content="Local OCR, in-place streaming translation, screenshot markup and scrolling capture." />
+    <meta name="description" content="Select text or drag over any Windows app. snapTrans runs OCR locally and streams the translation over the original. Try the interactive demo or download the stable version." />
+    <meta property="og:title" content="snapTrans — Translate text in place on Windows" />
+    <meta property="og:description" content="Select text or drag over any Windows app. snapTrans runs OCR locally and streams the translation over the original. Try the interactive demo or download the stable version." />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://snaptrans.heyluckyme.com/en/" />
-    <meta property="og:image" content="https://snaptrans.heyluckyme.com/assets/translation.png" />
+    <meta property="og:image" content="https://snaptrans.heyluckyme.com/assets/cover-en.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="snapTrans showing an English translation in place over Chinese text" />
+    <meta name="twitter:card" content="summary_large_image" />
     <link rel="canonical" href="https://snaptrans.heyluckyme.com/en/" />
     <link rel="alternate" hreflang="zh-CN" href="https://snaptrans.heyluckyme.com/" />
     <link rel="alternate" hreflang="en" href="https://snaptrans.heyluckyme.com/en/" />
     <link rel="alternate" hreflang="x-default" href="https://snaptrans.heyluckyme.com/" />
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
     <link rel="manifest" href="/site.webmanifest" />
-    <link rel="stylesheet" href="/assets/site.css?v=20260908-support" />
-    <title>snapTrans — See it. Select it. Understand it.</title>
+    <link rel="stylesheet" href="/assets/site.css?v=20261218" />
+    <title>snapTrans — Translate text in place on Windows</title>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
@@ -26,7 +30,7 @@
         <a class="brand" href="/en/" aria-label="snapTrans home"><span class="brand-mark" aria-hidden="true"><i></i><i></i></span><span>snapTrans</span></a>
         <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" data-nav-toggle><span></span><span></span><span class="sr-only">Open navigation</span></button>
         <nav class="site-nav" id="site-nav" aria-label="Main navigation" data-nav>
-          <a href="#workflow">Workflow</a><a href="#features">Capabilities</a><a href="#privacy">Privacy</a><a href="#pricing">Open source &amp; sponsor</a><a href="/en/support">Support</a><a class="lang-switch" href="/" lang="zh-CN">中文</a><a class="nav-download" href="https://github.com/papacs/snapTrans/releases/latest" rel="noreferrer">Download stable <span>↗</span></a>
+          <a href="#workflow">Shortcuts</a><a href="#features">Preview</a><a href="#privacy">Privacy</a><a href="#pricing">Sponsor</a><a href="/en/support">Support</a><a class="lang-switch" href="/" lang="zh-CN">中文</a><a class="nav-download" href="https://github.com/papacs/snapTrans/releases/latest" rel="noreferrer">Download stable <span>↗</span></a>
         </nav>
       </div>
     </header>
@@ -34,74 +38,77 @@
     <main id="main">
       <section class="hero">
         <div class="shell hero-grid">
-          <div class="hero-copy reveal">
-            <p class="eyebrow"><span>Windows 10 / 11</span><span>Open source</span><span>Local OCR</span></p>
-            <h1>See it.<br /><em>Select it. Understand it.</em></h1>
-            <p class="hero-lead">No screenshot, paste, or window switching. Select text or draw around the screen, release the mouse, and read the translation where the original was.</p>
-            <div class="hero-actions"><a class="button button-light" href="https://github.com/papacs/snapTrans/releases/latest" rel="noreferrer">Download for Windows <span aria-hidden="true">↓</span></a><a class="button button-line" href="https://github.com/papacs/snapTrans" rel="noreferrer">View on GitHub <span aria-hidden="true">↗</span></a></div>
-            <p class="availability"><span class="status-dot"></span>Windows x64 · Stable</p>
-          </div>
-          <div class="hero-product reveal delay-1">
-            <div class="product-label"><span>IN-PLACE / PREVIEW</span><strong>Alt + Q</strong></div>
-            <div class="reading-demo" role="img" aria-label="Illustrated preview of English text translated into Chinese within the selected region">
-              <div class="demo-chrome"><span class="demo-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>fieldnotes / reading room</span><span aria-hidden="true">↗</span></div>
-              <div class="demo-page">
-                <div class="demo-masthead"><span><i></i> FIELDNOTES</span><span>ESSAYS / 004</span></div>
-                <p class="demo-category">ON TOOLS &amp; ATTENTION</p>
-                <h3 lang="en">A little less switching.<br />A little more focus.</h3>
-                <p class="demo-deck" lang="en">Good tools make room for what matters.</p>
-                <div class="demo-selection">
-                  <span class="selection-tag">RELEASE → TRANSLATE</span>
-                  <span class="selection-handle handle-tl"></span><span class="selection-handle handle-tr"></span><span class="selection-handle handle-bl"></span><span class="selection-handle handle-br"></span>
-                  <p class="demo-original" lang="en">Stay with the words.<br />Let the translation come to you.</p>
-                  <div class="demo-translation"><span class="translation-label">EN → 简体中文</span><p lang="zh-CN">让注意力，留在内容上。<br />让翻译，来到你眼前。<span class="demo-caret" aria-hidden="true"></span></p></div>
-                </div>
-                <div class="demo-bottom"><span>Keep reading. Stay in context.</span><span>01 / 03</span></div>
-              </div>
-              <div class="demo-status"><span><i></i>Local OCR · In-place translation</span><span>snapTrans</span></div>
+          <div class="hero-copy">
+            <p class="eyebrow">Windows 10 / 11 · x64 <span>MIT license</span></p>
+            <h1>Select text.<br /><em>Read it in place.</em></h1>
+            <p class="hero-lead">Press <kbd>Alt + Q</kbd> and drag over a page, image or app. Release to run local OCR and watch the translation appear right over the text.</p>
+            <div class="hero-actions">
+              <a class="button button-light" href="https://github.com/papacs/snapTrans/releases/tag/v0.2.1">Get stable v0.2.1 <span aria-hidden="true">↓</span></a>
+              <a class="button button-line" href="https://github.com/papacs/snapTrans">GitHub <span aria-hidden="true">↗</span></a>
             </div>
-            <div class="process-rail" role="group" aria-label="Translation steps"><span><b>01</b> Select</span><span><b>02</b> Release</span><span><b>03</b> Read in place</span></div>
+            <p class="availability">Translation requires a provider. <a href="#features">Source preview v0.3.0-preview.22 →</a></p>
           </div>
+          <figure class="reader" aria-label="Compare a translation with its source">
+            <div class="reader-bar" lang="en"><span>FIELD NOTES</span><span>VOL. 07 &nbsp; / &nbsp; LAKES</span></div>
+            <img src="/assets/lake.svg" width="720" height="194" alt="" />
+            <div class="reader-page">
+              <h2 lang="zh-CN">湖畔清晨</h2>
+              <div class="selection" id="sample">
+                <i aria-hidden="true"></i><i aria-hidden="true"></i>
+                <p lang="en" data-translation>The lakeside trail is quiet at dawn. As the first sailboat slips into the light, the mountains come into view.</p>
+                <p lang="zh-CN" data-original hidden>清晨，湖边的小径还很安静。第一艘帆船驶入晨光，远山渐渐显出轮廓。</p>
+              </div>
+              <div class="reader-controls">
+                <span>Demo · ZH → EN</span>
+                <button type="button" data-compare aria-controls="sample" aria-pressed="false" hidden>
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2 12Q12-4 22 12Q12 28 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                  Hold for original
+                </button>
+              </div>
+            </div>
+          </figure>
         </div>
       </section>
 
-      <section class="signal-strip" aria-label="Product qualities"><div class="shell signal-grid"><div><span>01</span><strong>Local recognition</strong><small>Text only by default</small></div><div><span>02</span><strong>In-place translation</strong><small>Keep the context you were reading</small></div><div><span>03</span><strong>Bring your own key</strong><small>OpenAI-compatible APIs</small></div><div><span>04</span><strong>No telemetry</strong><small>No product analytics</small></div></div></section>
-
       <section class="section workflow shell" id="workflow">
-        <div class="section-index reveal"><span>01</span><p>Essential workflow</p></div>
-        <div class="section-intro reveal"><p class="kicker">Speed is more than one less button</p><h2>Translation should not interrupt reading.</h2><p>snapTrans folds capture, OCR, translation, and presentation into one action. There is no confirmation dialog and no second input box to find.</p></div>
-        <ol class="workflow-list">
-          <li class="reveal"><span>01</span><div><h3>Press the shortcut</h3><p>Alt + Q by default. A reliable text selection is read directly; otherwise screen selection opens.</p></div><kbd>Alt + Q</kbd></li>
-          <li class="reveal"><span>02</span><div><h3>Release the mouse</h3><p>Local OCR runs by default and translation starts immediately.</p></div><i>0 confirmations</i></li>
-          <li class="reveal"><span>03</span><div><h3>Keep reading</h3><p>The translation streams into the original region. Copy, reverse direction, or simply continue.</p></div><i>In place</i></li>
-        </ol>
+        <div class="section-index"><span>01</span><p>Default shortcuts</p></div>
+        <h2>Start where you are.</h2>
+        <ul class="workflow-list">
+          <li><kbd>Alt + Q</kbd><h3>Translate text</h3><p>Select text before pressing the shortcut to translate it directly. If the app can’t read your selection, drag a box on the frozen screen.</p></li>
+          <li><kbd>Alt + W</kbd><h3>Capture and annotate</h3><p>Draw arrows, add numbered steps or scroll to stitch a long screenshot. Copy the result or save it as a PNG.</p></li>
+          <li><kbd>Alt + R</kbd> <small>Source preview</small><h3>Draft a reply</h3><p>Select a message to generate a draft. Edit and copy it when ready. You decide when and where to send it.</p></li>
+        </ul>
       </section>
 
       <section class="section capability-section" id="features"><div class="shell">
-        <div class="section-index light reveal"><span>02</span><p>Beyond translation</p></div>
-        <div class="capability-heading reveal"><h2>Built for what is on your screen.</h2><p>Foreign-language sites, desktop software, long pages, and structured tables all begin with the same familiar selection.</p></div>
+        <div class="section-index light"><span>02</span><p>Source preview · v0.3.0-preview.22</p></div>
+        <div class="capability-heading">
+          <h2>Check the details in context.</h2>
+          <p>Build the main branch to try these changes. The v0.2.1 stable download predates this preview.</p>
+          <a class="text-link" href="https://github.com/papacs/snapTrans/blob/main/docs/RELEASE-NOTES.md">Read the release notes ↗</a>
+        </div>
         <div class="capability-layout">
-          <figure class="editor-shot reveal"><img src="/assets/annotation.png" alt="snapTrans capture editor showing rectangle and arrow annotations" loading="lazy" /><figcaption><span>CAPTURE MODE</span><b>Alt + W</b></figcaption></figure>
+          <figure class="editor-shot"><a href="/assets/translation.png"><img src="/assets/translation.png" width="1120" height="720" alt="Enlarge the screenshot of the translation overlay and toolbar" loading="lazy" /></a><figcaption><span>In-place translation · UI sample</span><b>Alt + Q</b></figcaption></figure>
           <div class="capability-list">
-            <article class="reveal"><span>01</span><div><h3>Capture and markup</h3><p>Rectangles, ellipses, arrows, text, pen, mosaic, and numbered notes in a toolbar that stays close without covering the work.</p></div></article>
-            <article class="reveal"><span>02</span><div><h3>Scrolling capture</h3><p>Control the scroll yourself, inspect the stitched image as it grows, and stop exactly where the page ends.</p></div></article>
-            <article class="reveal"><span>03</span><div><h3>Table extraction</h3><p>Recognize regular tables locally, review their cells, then copy clean TSV or Markdown.</p></div></article>
-            <article class="reveal"><span>04</span><div><h3>Multi-monitor and high DPI</h3><p>Selection coordinates account for mixed display layouts and scaling ratios to reduce capture drift.</p></div></article>
+            <article><span>01</span><div><h3>Hold to compare</h3><p>Hold Original or Space to peek at the source. Release to return to the translation. Press Ctrl + Enter when done to copy and dismiss.</p></div></article>
+            <article><span>02</span><div><h3>Check amounts and IDs</h3><p>OCR handles faint, small text better. When lines align and a translated amount or long ID differs, the original stays visible for review.</p></div></article>
+            <article><span>03</span><div><h3>Read dense tables</h3><p>Unchanged rows reuse their text measurements while the translation streams. Extract structured tables locally to work with the data.</p></div></article>
+            <article><span>04</span><div><h3>A simpler tray menu</h3><p>Right-click for Settings and Quit. With pins open, go to Settings → Productivity to restore interaction or close all pins.</p></div></article>
           </div>
         </div>
       </div></section>
 
       <section class="section privacy-section" id="privacy"><div class="shell privacy-layout">
-        <div class="section-index reveal"><span>03</span><p>Data boundary</p></div>
-        <div class="privacy-statement reveal"><p class="kicker">Privacy is an architecture choice</p><h2>Choose what the model sees.</h2><p>By default, local OCR sends only text to your provider. Versions with direct image input can also send the selected image. Native text selection always sends text only.</p><a class="text-link" href="/en/privacy">Read the full privacy policy <span>→</span></a></div>
-        <div class="privacy-facts reveal delay-1"><div><strong>LOCAL</strong><p>Local OCR runs on your device and sends text only.</p></div><div><strong>ENCRYPTED</strong><p>The API key is protected locally with Windows DPAPI.</p></div><div><strong>YOUR PROVIDER</strong><p>Choose DeepSeek, self-hosted LiteLLM, or another compatible endpoint.</p></div><div><strong>NO TELEMETRY</strong><p>No product analytics; diagnostic logs stay local.</p></div></div>
+        <div class="section-index"><span>03</span><p>Data boundary</p></div>
+        <div class="privacy-statement"><p class="kicker">Local OCR · Your provider</p><h2>Choose what the model sees.</h2><p>By default, local OCR sends only text to your provider. In the source preview, direct image mode sends the selected region to your model. Native text selection always sends text only.</p><a class="text-link" href="/en/privacy">Read the full privacy policy <span>→</span></a></div>
+        <div class="privacy-facts"><div><strong>LOCAL</strong><p>Local OCR runs on your device and sends text only.</p></div><div><strong>ENCRYPTED</strong><p>The API key is protected locally with Windows DPAPI.</p></div><div><strong>YOUR PROVIDER</strong><p>Choose DeepSeek, self-hosted LiteLLM, or another compatible endpoint.</p></div><div><strong>NO TELEMETRY</strong><p>No product analytics; diagnostic logs stay local.</p></div></div>
       </div></section>
 
       <section class="section pricing-section shell" id="pricing">
-        <div class="section-index reveal"><span>04</span><p>Open source &amp; sponsorship</p></div>
+        <div class="section-index"><span>04</span><p>Sponsorship</p></div>
         <div class="pricing-layout">
-          <div class="pricing-copy reveal"><p class="kicker">MIT licensed · Free forever</p><h2>Free to use.<br />A little thanks goes a long way.</h2><p>snapTrans itself is free and does not meter capture, OCR, translation, or markup. Online translation uses your own API key; any usage charges come only from the model provider you choose.</p></div>
-          <div class="support-panel reveal delay-1" id="donate">
+          <div class="pricing-copy"><p class="kicker">MIT licensed · Free forever</p><h2>Free to use.<br />A little thanks goes a long way.</h2><p>snapTrans itself is free and does not meter capture, OCR, translation, or markup. Online translation uses your own API key; any usage charges come only from the model provider you choose.</p></div>
+          <div class="support-panel" id="donate">
             <div class="support-heading"><span>SUPPORT THE PROJECT</span><span aria-hidden="true">☕</span></div>
             <h3>Buy the developer a coffee</h3>
             <p>If snapTrans helps you, a small tip helps keep the project maintained.</p>
@@ -117,14 +124,14 @@
       </section>
 
       <section class="section faq-section shell">
-        <div class="section-index reveal"><span>05</span><p>Questions</p></div>
-        <div class="faq-layout"><h2 class="reveal">A few things<br />worth knowing.</h2><div class="faq-list"><details class="reveal"><summary>Do I need an API key?</summary><p>Not for capture or local OCR. Use a key for DeepSeek, LiteLLM, or another compatible provider. Versions with Codex support also accept a signed-in ChatGPT subscription. Provider charges may apply.</p></details><details class="reveal"><summary>Does the model receive my screenshot?</summary><p>The default OCR mode sends text only. Where available, direct image input sends the selected area to your configured model for translation or reply drafting.</p></details><details class="reveal"><summary>Is macOS supported?</summary><p>The current target is Windows 10/11. A Mac version is planned, with native work required for capture permissions, shortcuts, and secure key storage.</p></details><details class="reveal"><summary>When will it reach Microsoft Store?</summary><p>Store certification is being prepared. For now, download the latest stable version from GitHub Releases.</p></details></div></div>
+        <div class="section-index"><span>05</span><p>Questions</p></div>
+        <div class="faq-layout"><h2>A few things<br />worth knowing.</h2><div class="faq-list"><details><summary>Do I need an API key?</summary><p>Not for capture or local OCR. Use a key for DeepSeek, LiteLLM, or another compatible provider. The source preview also supports a signed-in ChatGPT subscription through local Codex. Provider charges may apply.</p></details><details><summary>Does the model receive my screenshot?</summary><p>The default OCR mode sends text only. Where available, direct image input sends the selected area to your configured model for translation or reply drafting.</p></details><details><summary>Where is the Original button?</summary><p>Build the source preview to try it. The stable v0.2.1 release also predates reply drafts, direct image input, Thai support and Codex integration.</p></details><details><summary>Which systems can run it?</summary><p>Use Windows 10 or 11 on x64. The archive includes RapidOCR and the default Chinese and English models.</p></details></div></div>
       </section>
 
-      <section class="final-cta"><div class="shell reveal"><div><span>snapTrans / Windows</span><h2>Switch windows less.<br />Keep your attention longer.</h2></div><a class="button button-light" href="https://github.com/papacs/snapTrans/releases/latest" rel="noreferrer">Download for Windows <span>↓</span></a></div></section>
+      <section class="final-cta"><div class="shell"><div><span>snapTrans / Windows</span><h2>Switch windows less.<br />Keep your attention longer.</h2></div><a class="button button-light" href="https://github.com/papacs/snapTrans/releases/latest" rel="noreferrer">Download for Windows <span>↓</span></a></div></section>
     </main>
 
-    <footer class="site-footer"><div class="shell footer-grid"><div><a class="brand" href="/en/"><span class="brand-mark"><i></i><i></i></span><span>snapTrans</span></a><p>Understand what is on screen, in place.</p></div><div><strong>Product</strong><a href="#features">Capabilities</a><a href="#privacy">Privacy</a><a href="#pricing">Open source &amp; sponsor</a><a href="https://github.com/papacs/snapTrans/releases/latest">Download</a></div><div><strong>Support</strong><a href="/en/support">Help</a><a href="mailto:admin@heyluckyme.com">Contact</a><a href="https://github.com/papacs/snapTrans/issues" rel="noreferrer">Report an issue</a></div><div><strong>Legal</strong><a href="/en/privacy">Privacy policy</a><a href="/en/terms">Terms</a><a href="https://github.com/papacs/snapTrans/blob/main/LICENSE" rel="noreferrer">Open-source license</a></div></div><div class="shell footer-bottom"><span>© <span data-year>2026</span> snapTrans contributors</span><span>admin@heyluckyme.com</span></div></footer>
-    <script src="/assets/site.js" defer></script>
+    <footer class="site-footer"><div class="shell footer-grid"><div><a class="brand" href="/en/"><span class="brand-mark"><i></i><i></i></span><span>snapTrans</span></a><p>Understand what is on screen, in place.</p></div><div><strong>Product</strong><a href="#features">Preview</a><a href="#privacy">Privacy</a><a href="#pricing">Sponsor</a><a href="https://github.com/papacs/snapTrans/releases/latest">Download</a></div><div><strong>Support</strong><a href="/en/support">Help</a><a href="mailto:admin@heyluckyme.com">Contact</a><a href="https://github.com/papacs/snapTrans/issues" rel="noreferrer">Report an issue</a></div><div><strong>Legal</strong><a href="/en/privacy">Privacy policy</a><a href="/en/terms">Terms</a><a href="https://github.com/papacs/snapTrans/blob/main/LICENSE" rel="noreferrer">Open-source license</a></div></div><div class="shell footer-bottom"><span>© <span data-year>2026</span> snapTrans contributors</span><span>admin@heyluckyme.com</span></div></footer>
+    <script src="/assets/site.js?v=20261218" defer></script>
   </body>
 </html>

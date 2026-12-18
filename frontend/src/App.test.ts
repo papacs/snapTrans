@@ -124,6 +124,7 @@ const backendMocks = vi.hoisted(() => {
 });
 
 vi.mock("./services/backend", () => ({
+  activePinCount: async () => 0,
   beginScrollingScreenshot: backendMocks.beginScrollingScreenshot,
   cancelScrollingScreenshot: backendMocks.cancelScrollingScreenshot,
   copyImageDataUrl: backendMocks.copyImageDataUrl,
@@ -2480,6 +2481,33 @@ describe("App capture cancellation", () => {
     expect(backendMocks.hideWindow).not.toHaveBeenCalled();
   });
 
+  it("reuses completed overlay rows when a dense table continues streaming", async () => {
+    const wrapper = mount(App, { attachTo: document.body });
+    await flushPromises();
+    await backendMocks.triggerCapture();
+    await flushPromises();
+    const layer = wrapper.get("section.cursor-crosshair");
+    await layer.trigger("mousedown", { clientX: 1, clientY: 1 });
+    await layer.trigger("mouseup", { clientX: 798, clientY: 598 });
+    const blocks = Array.from({ length: 280 }, (_, i) => ({
+      text: "Save", x: (i % 10) / 10, y: Math.floor(i / 10) / 28, width: .073, height: .022
+    }));
+    backendMocks.emit("ocr-result", { generation: 1, text: "Save", blocks });
+    backendMocks.emit("translation-token", { generation: 1, token: blocks.map((_, i) => "[" + (i + 1) + "] 保存").join("\n") });
+    await flushPromises();
+    const rows = () => wrapper.findAll('[data-testid="ocr-block"]');
+    expect(rows()).toHaveLength(280);
+    const canvas = wrapper.get("canvas").element as HTMLCanvasElement;
+    const samples = vi.mocked(canvas.getContext("2d")!.getImageData);
+    samples.mockClear();
+    backendMocks.emit("translation-token", { generation: 1, token: "好" });
+    backendMocks.emit("translation-done", { generation: 1 });
+    await flushPromises();
+    expect(rows().at(-1)?.text()).toBe("保存好");
+    expect(rows()[0]!.text()).toBe("保存");
+    expect(samples.mock.calls.length).toBeLessThanOrEqual(1);
+  });
+
   it("ignores duplicate completion and late stream events after a terminal result", async () => {
     backendMocks.loadConfig.mockResolvedValueOnce({ ...backendMocks.defaultConfig, autoCopy: true });
     const wrapper = await completedCopyResult();
@@ -2543,6 +2571,35 @@ describe("App capture cancellation", () => {
     await flushPromises();
     expect(wrapper.get("[data-testid='translation-result']").text()).toBe("最终译文");
     expect(wrapper.find("[data-testid='partial-translation']").exists()).toBe(false);
+  });
+
+  it("holds the original with a primary pointer and restores it on leave, cancel or blur", async () => {
+    const wrapper = await completedCopyResult({ withBlocks: true });
+    const button = wrapper.get('button[data-testid="original-preview-hint"]');
+    const pressed = () => button.attributes("aria-pressed");
+    const pointer = async (type: string, pointerId = 7, mouseButton = 0) => {
+      const event = new MouseEvent(type, { button: mouseButton, bubbles: true, cancelable: true });
+      button.element.dispatchEvent(Object.assign(event, { pointerId }));
+      await flushPromises();
+    };
+    await pointer("pointerdown", 7, 2);
+    expect(pressed()).toBe("false");
+    for (const event of ["pointerup", "pointerleave", "pointercancel", "blur"]) {
+      await pointer("pointerdown");
+      expect(pressed()).toBe("true");
+      await pointer("pointerup", 9);
+      expect(pressed()).toBe("true");
+      await pointer(event);
+      expect(pressed()).toBe("false");
+    }
+    await pointer("pointerdown");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space" }));
+    await pointer("pointerup");
+    expect(pressed()).toBe("true");
+    window.dispatchEvent(new KeyboardEvent("keyup", { key: " ", code: "Space" }));
+    await flushPromises();
+    expect(pressed()).toBe("false");
+    expect(backendMocks.hideWindow).not.toHaveBeenCalled();
   });
 
   it.each([false, true])("holds Space to reveal the frozen original and restores on release (OCR blocks=%s)", async withBlocks => {

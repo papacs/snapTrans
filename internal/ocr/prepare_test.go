@@ -73,6 +73,36 @@ func TestContentBoundsPreserveEveryMarkAndRestoreCoordinates(t *testing.T) {
 	require.Equal(t, r, contentBounds(ctx, src))
 }
 
+func TestSubpixelTenPixelRowsRequireFaintMultilineText(t *testing.T) {
+	ctx := context.Background()
+	src := image.NewRGBA(image.Rect(0, 0, 80, 56))
+	paint := func(lines, height int, contrast uint8) {
+		draw.Draw(src, src.Rect, image.White, image.Point{}, draw.Src)
+		a, b := uint8(255)-contrast, uint8(255)-contrast/2
+		for i := 0; i < lines; i++ {
+			for y := 4 + 16*i; y < 4+16*i+height; y++ {
+				for x := 8; x < 72; x += 4 {
+					src.SetRGBA(x, y, color.RGBA{255, b, a, 255})
+					src.SetRGBA(x+1, y, color.RGBA{a, b, 255, 255})
+				}
+			}
+		}
+	}
+	paint(3, 10, 48)
+	got := expandSubpixels(ctx, src)
+	require.NotNil(t, got)
+	require.Equal(t, image.Pt(240, 168), got.Bounds().Size())
+	for _, tc := range []struct {
+		lines, height int
+		contrast      uint8
+	}{
+		{2, 10, 48}, {3, 11, 48}, {3, 10, 120}, {3, 10, 16},
+	} {
+		paint(tc.lines, tc.height, tc.contrast)
+		require.Nil(t, expandSubpixels(ctx, src), "%+v", tc)
+	}
+}
+
 func TestExpandOnlyTinyRGBSubpixels(t *testing.T) {
 	ctx := context.Background()
 	frame := image.NewRGBA(image.Rect(0, 0, 100, 42))

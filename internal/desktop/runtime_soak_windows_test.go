@@ -142,6 +142,7 @@ func TestHiddenWebViewSoak(t *testing.T) {
 		t.Fatal("WebView did not initialize")
 	}
 	require.Equal(t, int64(n), requests.Load())
+	t.Log("original preview restored on pointer release, native pin count checked")
 	t.Logf("cycles=%d local_streams=%d", n, requests.Load())
 }
 
@@ -313,6 +314,24 @@ const webViewDriver = `(()=>{
  const find=id=>document.querySelector('[data-testid="'+id+'"]');
  const marker=id=>"sample"+String(id).replace(/\d/g,d=>String.fromCharCode(97+Number(d)));
  let phase="ready",cycle=0,released=0,tokenAt=0,measured=false,complete=false;
+ const closeResult=()=>{
+    phase="closing";
+    window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}));
+ };
+ const compareOriginal=async()=>{
+    const button=find("original-preview-hint");
+    const content=find("result-content");
+    if (!button || !content) throw Error("missing original preview");
+    const pointer=type=>button.dispatchEvent(new PointerEvent(type,{pointerId:1,button:0,isPrimary:true,bubbles:true,cancelable:true}));
+    pointer("pointerdown");
+    await Promise.resolve();
+    if(content.getAttribute("aria-hidden")!=="true") throw Error("original not shown");
+    pointer("pointerup");
+    await Promise.resolve();
+    if(content.getAttribute("aria-hidden")!=="false") throw Error("translation not restored");
+    if (await api.ActivePinCount() !== 0) throw Error("unexpected pins in isolated process");
+    closeResult();
+ };
  window.runtime.EventsOn("translation-token",e=>{if(!tokenAt&&e.token.includes("sample"))tokenAt=performance.now()});
  window.runtime.EventsOn("translation-done",()=>{complete=true});
  window.runtime.EventsOn("workflow-error",e=>send("error "+e.stage+" "+e.message));
@@ -337,8 +356,10 @@ const webViewDriver = `(()=>{
           measured=true;
         }
         if(!find("retranslate"))return;
-        phase="closing";
-        window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}));
+        if (cycle===0) {
+           phase="comparing";
+           compareOriginal().catch(e=>send(String(e)));
+        } else closeResult();
     } else if(phase==="closing"&&!find("result-panel")&&!document.querySelector("section canvas")){
         phase="ready";
         send(String(++cycle));

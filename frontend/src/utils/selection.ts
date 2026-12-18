@@ -591,6 +591,23 @@ export function blankSpaceAfter(
   return stop === extent ? limit : Math.max(0, Math.floor(stop * limit / extent) - (right ? 4 : 1));
 }
 
+function nativeColor(value?: string): SampledColor | null {
+  if (!value || !/^#[0-9a-f]{6}$/i.test(value)) return null;
+  const rgb = parseInt(value.slice(1), 16);
+  const red = rgb >> 16, green = (rgb >> 8) & 255, blue = rgb & 255;
+  return { red, green, blue, luminance: luminanceForColor(red, green, blue) };
+}
+
+export function selectedTextPalette(
+  source: { background?: string; foreground?: string },
+  sampled: { background: SampledColor | null; foreground: SampledColor | null }
+): TranslationPalette {
+  // Evaluate contrast against the surface actually used by both renderers.
+  const bg = nativeColor(source.background);
+  const ink = nativeColor(source.foreground);
+  return overlayPalette(bg ?? sampled.background, ink ?? (bg ? null : sampled.foreground));
+}
+
 // The pixel furthest from the background in RGB can still be hard to read
 // (e.g. a colorful icon). Keep source ink only if its contrast is sufficient.
 export function overlayPalette(background: SampledColor | null, ink: SampledColor | null): TranslationPalette {
@@ -731,6 +748,17 @@ function channelMedian(counts: Uint32Array, count: number): number {
 }
 
 function colorFromImageData(data: Uint8ClampedArray): SampledColor | null {
+  // A strict majority fixes all four medians, including luminance.
+  // On large solid-backed regions avoid allocating and sorting a second
+  // buffer. Ties, gradients and transparent samples keep the exact path.
+  if (data.length >= 4096 && data[3] >= 13) {
+    const red = data[0], green = data[1], blue = data[2];
+    let same = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i] !== red || data[i + 1] !== green || data[i + 2] !== blue || data[i + 3] < 13) continue;
+      if (++same > data.length / 8) return { red, green, blue, luminance: luminanceForColor(red, green, blue) };
+    }
+  }
   const reds = new Uint32Array(256);
   const greens = new Uint32Array(256);
   const blues = new Uint32Array(256);
