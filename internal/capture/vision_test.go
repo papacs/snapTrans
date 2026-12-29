@@ -13,6 +13,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestVisionMemoIgnoresOnlySolidMargins(t *testing.T) {
+	frame := image.NewRGBA(image.Rect(-120, -50, 280, 150))
+	draw.Draw(frame, frame.Bounds(), image.White, image.Point{}, draw.Src)
+	a, b := image.Rect(-90, -35, 25, 32), image.Rect(-82, -31, 21, 30)
+	require.Equal(t, a, TrimVisionMargins(frame, a))
+	content := image.Rect(-60, -15, 10, 22)
+	draw.Draw(frame, content, image.Black, image.Point{}, draw.Src)
+	encode := func(rect image.Rectangle) string {
+		data, err := EncodeVisionCrop(frame, TrimVisionMargins(frame, rect))
+		require.NoError(t, err)
+		return data
+	}
+	require.Equal(t, content.Inset(-4), TrimVisionMargins(frame, a))
+	require.Equal(t, encode(a), encode(b))
+	// Even one almost-white pixel in the padding must be preserved.
+	frame.SetRGBA(-75, -21, color.RGBA{254, 255, 255, 255})
+	require.Equal(t, image.Rect(-79, -25, 14, 26), TrimVisionMargins(frame, a))
+	frame.SetRGBA(-89, -22, color.RGBA{0, 0, 0, 255})
+	require.Equal(t, a, TrimVisionMargins(frame, a))
+	require.NotEqual(t, encode(a), encode(b))
+}
+
 func TestVisionCropUsesPhysicalCoordinatesWithoutUpscaling(t *testing.T) {
 	frame := image.NewRGBA(image.Rect(-120, -50, 280, 150))
 	draw.Draw(frame, frame.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)

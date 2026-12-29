@@ -376,8 +376,8 @@ describe("App capture cancellation", () => {
     expect(backendMocks.startTextAction).toHaveBeenCalledWith(expect.objectContaining({action:"reply",inputMode:"image",text:"",region:{x:80,y:80,width:380,height:220}}));
   });
 
-  async function completedScreenshot(directImageInput = true) {
-    backendMocks.loadConfig.mockResolvedValueOnce({...backendMocks.defaultConfig, directImageInput});
+  async function startScreenshot(directImageInput = true, autoCopy = false) {
+    backendMocks.loadConfig.mockResolvedValueOnce({...backendMocks.defaultConfig, directImageInput, autoCopy});
     const wrapper = mount(App);
     await flushPromises();
     await wrapper.get("button[aria-label='Capture']").trigger("click");
@@ -390,6 +390,153 @@ describe("App capture cancellation", () => {
     await flushPromises();
     expect(wrapper.find('[data-testid="retranslate"]').exists()).toBe(false);
     backendMocks.emit("translation-start", {generation:1});
+    return wrapper;
+  }
+
+  it("shows a local draft through refinement, then replaces it and only auto-copies the final result", async () => {
+    const wrapper = await startScreenshot(true, true);
+    backendMocks.emit("translation-preview", {generation:0, token:"上次译文"});
+    backendMocks.emit("translation-preview", {generation:1, token:"本机初稿"});
+    await flushPromises();
+    expect(wrapper.get('[data-testid="translation-result"]').text()).toContain("本机初稿");
+    expect(wrapper.get('[data-testid="local-preview-status"]').text()).toContain("精译中");
+    backendMocks.emit("translation-token", {generation:1, token:"精"});
+    await flushPromises();
+    expect(wrapper.get('[data-testid="translation-result"]').text()).toContain("本机初稿");
+    expect(backendMocks.copyText).not.toHaveBeenCalled();
+    backendMocks.emit("translation-token", {generation:1, token:"译结果"});
+    backendMocks.emit("translation-done", {generation:1});
+    backendMocks.emit("translation-preview", {generation:1, token:"过期初稿"});
+    await flushPromises();
+    expect(wrapper.get('[data-testid="translation-result"]').text()).toContain("精译结果");
+    expect(wrapper.find('[data-testid="local-preview-status"]').exists()).toBe(false);
+    expect(backendMocks.copyText).toHaveBeenCalledExactlyOnceWith("精译结果");
+  });
+
+  it("keeps a complete draft labeled if the final stream fails and clears it on retry", async () => {
+    const wrapper = await startScreenshot(true, true);
+    backendMocks.emit("translation-preview", {generation:1, token:"本机初稿"});
+    backendMocks.emit("translation-token", {generation:1, token:"精"});
+    backendMocks.emit("workflow-error", {generation:1, stage:"translation", message:"timeout"});
+    await flushPromises();
+    expect(wrapper.get('[data-testid="translation-result"]').text()).toContain("本机初稿");
+    expect(wrapper.get('[data-testid="partial-translation"]').text()).toContain("精译失败");
+    expect(backendMocks.copyText).not.toHaveBeenCalled();
+    await wrapper.get('[aria-label="Retry translation"]').trigger("click");
+    await flushPromises();
+    backendMocks.emit("translation-token", {generation:2, token:"优先显示"});
+    backendMocks.emit("translation-preview", {generation:2, token:"迟到的快译"});
+    await flushPromises();
+    expect(wrapper.get('[data-testid="translation-result"]').text()).toContain("优先显示");
+    expect(wrapper.find('[data-testid="local-preview-status"]').exists()).toBe(false);
+  });
+
+  it("places a vision draft and plain final labels in the same slots without rewriting the copied result", async () => {
+    const wrapper = await startScreenshot(true, true);
+    const blocks = ["Support", "System status", "Careers"].map((text,i) => ({
+      text, x: i * .32, y: .3, width: .26, height: .1
+    }));
+    backendMocks.emit("text-regions",{generation:1, source:"image", text:"", blocks});
+    backendMocks.emit("translation-preview",{generation:1,token:"支持\n系统状态\n招聘"});
+    await flushPromises();
+    const labels = () => wrapper.findAll('[data-testid="ocr-block"]');
+    expect(labels().map(b => b.text())).toEqual(["支持","系统状态","招聘"]);
+    const left = labels().map(b => stylePx(b.attributes("style"),"left"));
+    const final = "帮助 | 运行状态 | 职位";
+    backendMocks.emit("translation-token",{generation:1,token:final});
+    backendMocks.emit("translation-done",{generation:1});
+    await flushPromises();
+    expect(labels().map(b => b.text())).toEqual(["帮助","运行状态","职位"]);
+    expect(labels().map(b => stylePx(b.attributes("style"),"left"))).toEqual(left);
+    expect(backendMocks.copyText).toHaveBeenCalledWith(final);
+    expect(wrapper.get('[data-testid="result-panel"]').classes()).not.toContain("bg-white");
+  });
+
+  it("keeps the visible row and exact styles when a refined label cannot fit", async () => {
+    const wrapper = await startScreenshot(true, true);
+    const blocks = ["Support","Account","Help"].map((text,i) => ({
+      text,x:.32*i,y:.3,width:.23,height:.1
+    }));
+    backendMocks.emit("text-regions",{generation:1,source:"image",blocks});
+    backendMocks.emit("translation-preview",{generation:1,token:"支持\n账户\n帮助"});
+    await flushPromises();
+    const labels = () => wrapper.findAll('[data-testid="ocr-block"]');
+    const styles = (value="") => value.split(";").map(s=>s.trim()).sort();
+    const before = labels().map(b => ({node:b.element,style:styles(b.attributes("style"))}));
+    expect(before).toHaveLength(3);
+    const final = "技术支持 | 账户 | 通过我们的帮助中心了解所有详细信息和使用说明";
+    backendMocks.emit("translation-token",{generation:1,token:final});
+    backendMocks.emit("translation-done",{generation:1});
+    await flushPromises();
+    expect(labels()).toHaveLength(3);
+    labels().forEach((b,i) => {
+      expect(b.element).toBe(before[i]!.node);
+      expect(styles(b.attributes("style"))).toEqual(before[i]!.style);
+    });
+    expect(labels().map(b => b.text())).toEqual(["技术支持","账户","帮助"]);
+    expect(wrapper.get('[data-testid="layout-partial"]').text()).toContain("保留快译");
+    expect(wrapper.get('[data-testid="result-panel"]').classes()).not.toContain("bg-white");
+    expect(backendMocks.copyText).toHaveBeenCalledWith(final);
+  });
+
+  it("lays out a document from image metadata without a local translation", async () => {
+    const wrapper = await startScreenshot();
+    const blocks = ["Your account has been updated", "reader@example.com", "Open account"].map((text,i) => ({
+      text, x: .05, y: .1 + .28 * i, width: .8, height: .09
+    }));
+    backendMocks.emit("text-regions",{generation:1, source:"image",text:"", blocks});
+    backendMocks.emit("text-regions",{generation:1, source:"image",text:"", blocks:[]});
+    backendMocks.emit("translation-token",{generation:1, token:"您的账号已更新。\n\nreader@example.com\n打开账号"});
+    backendMocks.emit("translation-done",{generation:1});
+    await flushPromises();
+    expect(wrapper.find('[data-testid="translation-result"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="translation-line"]').text()).toContain("您的账号已更新");
+    expect(wrapper.get('[data-testid="ocr-block"]').text()).toBe("打开账号");
+    expect(wrapper.get('[data-testid="result-panel"]').text()).not.toContain("reader@example.com");
+    await wrapper.get('[aria-label="Show full translation"]').trigger("click");
+    expect(wrapper.get('[data-testid="full-translation"]').text()).toContain("reader@example.com");
+  });
+
+  it.each(["M", "区"])("keeps the document anchored across two OCR bands, a %s mail glyph and extra final text", async glyph => {
+    const wrapper = await startScreenshot();
+    const boxes = [
+      {text:"Order 1234 was processed.", x:.07,y:.05,width:.82,height:.09},
+      {text:"Please read the report.", x:.07,y:.21,width:.82,height:.09},
+      {text:glyph,x:.05,y:.45,width:.05,height:.07},
+      {text:"reader@example.com",x:.15,y:.45,width:.5,height:.07},
+      {text:"Email address",x:.15,y:.58,width:.38,height:.07},
+      {text:"View account",x:.3,y:.82,width:.4,height:.09}
+    ];
+    const layout = (blocks:typeof boxes) => backendMocks.emit("text-regions", {generation:1,source:"image",text:"",blocks});
+    const preview = (rows:string[]) => backendMocks.emit("translation-preview", {generation:1,direction:"to-zh",rows});
+    const placed = () => wrapper.findAll('[data-testid="ocr-block"],[data-testid="translation-line"]');
+    const positions = () => placed().map(b => ["left","top","font-size"].map(k=>stylePx(b.attributes("style"),k)));
+    const first = ["订单 1234 已完成。","请阅读报告。"];
+    layout(boxes.slice(0,2));
+    preview(first);
+    await flushPromises();
+    expect(placed().map(b=>b.text())).toEqual(first);
+    const anchors=positions();
+    layout(boxes);
+    preview([...first,"","","邮箱地址","查看账号"]);
+    await flushPromises();
+    expect(positions().slice(0,2)).toEqual(anchors);
+    const all = positions();
+    expect(all).toHaveLength(4);
+    const final = "**订单 1234 已处理。**\n\n请阅读这份报告。\n\nreader@example.com  \n电子邮箱地址\n\n**查看账号**\n\n额外页脚";
+    backendMocks.emit("translation-token",{generation:1,token:final});
+    backendMocks.emit("translation-done",{generation:1});
+    await flushPromises();
+    expect(wrapper.find('[data-testid="translation-result"]').exists()).toBe(false);
+    expect(placed().map(b=>b.text())).toEqual(["订单 1234 已处理。","请阅读这份报告。","电子邮箱地址","查看账号"]);
+    expect(positions()).toEqual(all);
+    expect(wrapper.get('[data-testid="layout-partial"]').text()).toContain("未对齐");
+    await wrapper.get('[aria-label="Show full translation"]').trigger("click");
+    expect(wrapper.get('[data-testid="full-translation"]').text()).toContain("额外页脚");
+  });
+
+  async function completedScreenshot(directImageInput = true) {
+    const wrapper = await startScreenshot(directImageInput);
     backendMocks.emit("translation-token", {generation:1, token:"此通知单"});
     backendMocks.emit("translation-done", {generation:1});
     await flushPromises();

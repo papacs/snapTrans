@@ -88,6 +88,7 @@ type App struct {
 	ocrWorker           *ocr.Worker
 	ocrWorkerConfig     ocrWorkerSettings
 	ocrCache            ocrResultCache
+	preview             previewTranslator
 	settingsMu          sync.Mutex
 	configMu            sync.Mutex
 	codexLoginMu        sync.Mutex
@@ -1018,6 +1019,9 @@ func (a *App) captureAndEmit(wasVisible bool, mode string, epoch uint64, notice 
 
 	startedAt := time.Now()
 	a.warmCaptureOCR(mode, epoch)
+	if mode == "translate" {
+		a.warmVisionCapture(epoch)
+	}
 	if !a.hideCaptureWindow(epoch, wasVisible) {
 		return
 	}
@@ -1185,6 +1189,9 @@ func (a *App) processText(ctx context.Context, cfg config.Config, text string, b
 	client := translator.NewOpenAICompatible(options)
 	translationCtx, cancel := context.WithTimeout(ctx, time.Duration(cfg.TranslationTimeoutSeconds)*time.Second)
 	defer cancel()
+	if a.canPreview(cfg, direction) && !translator.IsFreshTranslation(ctx) {
+		go a.previewText(translationCtx, text, direction, generation, startedAt, 0)
+	}
 	err := client.Translate(translationCtx, text, direction, func(token string) {
 		translated.WriteString(token)
 		emitTranslationToken(token)

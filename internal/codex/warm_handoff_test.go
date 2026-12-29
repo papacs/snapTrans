@@ -11,14 +11,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestForegroundReusesAuthenticatedProcessWhileSessionFinishes(t *testing.T) {
-	for _, instructions := range []string{"translate only", "different translation direction"} {
-		t.Run(instructions, func(t *testing.T) {
-			path := fakeExecutable(t, "prepared-handoff")
+func TestForegroundReusesProcessWhilePreparationFinishes(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, instructions string
+		processReady             bool
+	}{
+		{"thread", "prepared-handoff", "translate only", false},
+		{"different direction", "prepared-handoff", "different translation direction", false},
+		{"cold account", "prepared-account-handoff", "translate only", false},
+		{"idle account", "prepared-account-handoff", "translate only", true},
+		{"during fallback", "prepared-account-handoff", "translate only", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := fakeExecutable(t, tc.mode)
 			marker := filepath.Join(t.TempDir(), "warm-ready")
 			t.Setenv("SNAPTRANS_CODEX_FAKE_WARM_READY", marker)
+			t.Setenv("SNAPTRANS_CODEX_FAKE_ATTEMPT", marker+".attempt")
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
+			if tc.processReady {
+				require.NoError(t, Warm(ctx, path))
+			}
 			warmed := make(chan error, 1)
 			go func() { warmed <- WarmSession(ctx, path, "test-model", "translate only", "low") }()
 			// File creation precedes the write. Wait for a readable PID rather
@@ -38,7 +51,7 @@ func TestForegroundReusesAuthenticatedProcessWhileSessionFinishes(t *testing.T) 
 			defer finish()
 			finished := make(chan error, 1)
 			go func() {
-				_, err := StreamFast(request, path, "test-model", instructions, "source", "low", func(string) {})
+				_, err := StreamFast(request, path, "test-model", tc.instructions, "source", "low", func(string) {})
 				finished <- err
 			}()
 			require.Eventually(t, func() bool {
@@ -46,24 +59,64 @@ func TestForegroundReusesAuthenticatedProcessWhileSessionFinishes(t *testing.T) 
 				defer warmProcess.Unlock()
 				return warmProcess.active > 1
 			}, time.Second, 5*time.Millisecond)
-			// Authentication is complete. A short remaining thread setup must
-			// not throw away that process after the cold-start grace expires.
-			time.Sleep(250 * time.Millisecond)
+			// Simulate releasing the mouse shortly before the account check
+			// or thread setup completes, beyond the process startup grace.
+			if tc.name == "during fallback" {
+				require.Eventually(t, func() bool {
+					_, err := os.Stat(marker + ".fallback")
+					return err == nil
+				}, 4*time.Second, 10*time.Millisecond)
+			} else {
+				time.Sleep(250 * time.Millisecond)
+			}
 			require.NoError(t, os.WriteFile(marker+".release", nil, 0600))
 			require.NoError(t, <-finished)
 			require.NoError(t, <-warmed)
-			borrowed, epoch, err := takeWarm(ctx, path)
+			borrowed, epoch, err := takeWarm(ctx, path, "")
 			require.NoError(t, err)
 			defer returnWarm(borrowed, borrowed.cmd.Path, epoch)
-			require.Equal(t, pid, borrowed.cmd.Process.Pid, "keep the initialized, authenticated process even if the prepared prompt differs")
+			require.Equal(t, pid, borrowed.cmd.Process.Pid, "keep the initialized process even if the prepared prompt differs")
 			stats := preparedSessionStats(t, borrowed)
 			require.Equal(t, float64(1), stats["turnStarts"], "only the foreground request may submit content")
 		})
 	}
 }
 
-func TestAuthenticatedSessionPreparationWaitIsBounded(t *testing.T) {
-	path := fakeExecutable(t, "prewarm-session-hang")
+func TestPreparationWaitIsBounded(t *testing.T) {
+	for _, mode := range []string{"prewarm-session-hang", "prepared-account-hang"} {
+		t.Run(mode, func(t *testing.T) { checkBoundedPreparation(t, mode) })
+	}
+}
+
+func TestCancelDuringAccountRecoveryStopsBothProcesses(t *testing.T) {
+	path := fakeExecutable(t, "prepared-account-handoff")
+	marker := filepath.Join(t.TempDir(), "ready")
+	t.Setenv("SNAPTRANS_CODEX_FAKE_WARM_READY", marker)
+	t.Setenv("SNAPTRANS_CODEX_FAKE_ATTEMPT", marker+".attempt")
+	parent, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	warmed := make(chan error, 1)
+	go func() { warmed <- WarmSessionRequested(parent, path, "test-model", "translate only", "low") }()
+	require.Eventually(t, func() bool { _, err := os.Stat(marker); return err == nil }, 4*time.Second, 10*time.Millisecond)
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := StreamFast(ctx, path, "test-model", "translate only", "source", "low", func(string) { t.Error("unexpected output") })
+		done <- err
+	}()
+	require.Eventually(t, func() bool { _, err := os.Stat(marker + ".fallback"); return err == nil }, 4*time.Second, 10*time.Millisecond)
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+	require.ErrorIs(t, <-warmed, context.Canceled)
+	warmProcess.Lock()
+	defer warmProcess.Unlock()
+	require.Nil(t, warmProcess.idle)
+	require.Zero(t, warmProcess.active)
+}
+
+func checkBoundedPreparation(t *testing.T, mode string) {
+	path := fakeExecutable(t, mode)
 	marker := filepath.Join(t.TempDir(), "attempt")
 	t.Setenv("SNAPTRANS_CODEX_FAKE_ATTEMPT", marker)
 	warmCtx, cancelWarm := context.WithTimeout(context.Background(), 10*time.Second)
@@ -106,7 +159,7 @@ func TestExpiredOldIdleTimerCannotCloseReturnedRuntime(t *testing.T) {
 		close(expired)
 	}()
 	<-queued
-	borrowed, epoch, err := takeWarm(context.Background(), path)
+	borrowed, epoch, err := takeWarm(context.Background(), path, "")
 	require.NoError(t, err)
 	require.Same(t, first, borrowed)
 	returnWarm(borrowed, borrowed.cmd.Path, epoch)
@@ -148,7 +201,7 @@ func TestColdSuccessfulRequestPreparesItsActualNextSession(t *testing.T) {
 		defer warmProcess.Unlock()
 		return !warmProcess.warming && warmProcess.idle == first && first.hasPreparedSession(key)
 	}, 5*time.Second, 10*time.Millisecond, "a cold successful translation must recover preparation using its actual direction and prompt")
-	borrowed, epoch, err := takeWarm(context.Background(), path)
+	borrowed, epoch, err := takeWarm(context.Background(), path, "")
 	require.NoError(t, err)
 	defer returnWarm(borrowed, borrowed.cmd.Path, epoch)
 	stats := preparedSessionStats(t, borrowed)

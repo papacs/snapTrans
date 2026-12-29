@@ -17,10 +17,11 @@ type ocrRegion struct {
 }
 
 type ocrCacheKey struct {
-	region   ocrRegion
-	digest   [32]byte
-	size     image.Point // zero for data URLs, physical OCR dimensions for RGBA
-	settings ocrWorkerSettings
+	nativePreview bool // Never reuse a reduced-work preview for an explicit OCR request.
+	region        ocrRegion
+	digest        [32]byte
+	size          image.Point // zero for data URLs, physical OCR dimensions for RGBA
+	settings      ocrWorkerSettings
 }
 
 func dataURLCacheKey(cfg config.Config, data string) ocrCacheKey {
@@ -88,6 +89,36 @@ func (c *ocrResultCache) lookupRegion(region ocrRegion, settings ocrWorkerSettin
 	return c.lookupLocked(ocrCacheKey{region: region, settings: settings}, true)
 }
 
+func (c *ocrResultCache) cachedLayout(ctx context.Context, cfg config.Config, crop *image.RGBA, captureID uint64) (ocr.Result, bool) {
+	ref := ocrRegion{captureID: captureID, rect: crop.Bounds()}
+	settings := workerSettings(cfg)
+	native := nativeVisionStrip(ref.rect)
+	if result, ok := c.lookupRegion(ref, settings); ok && !native {
+		return result, true
+	}
+	c.mu.Lock()
+	possible := false
+	for _, entry := range c.entries {
+		if entry.key.nativePreview == native && entry.key.size == crop.Bounds().Size() && entry.key.settings == settings {
+			possible = true
+			break
+		}
+	}
+	c.mu.Unlock()
+	if !possible {
+		return ocr.Result{}, false
+	}
+	key, err := regionCacheKey(ctx, cfg, crop)
+	if err != nil {
+		return ocr.Result{}, false
+	}
+	key.region = ref
+	key.nativePreview = native
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lookupLocked(key, false)
+}
+
 // Bound the lifetime even if the app stays idle in the tray. An old timer
 // may already be running after Clear, so check each current deadline.
 func (c *ocrResultCache) expire() {
@@ -120,7 +151,7 @@ func (c *ocrResultCache) pruneLocked(now time.Time) {
 func (c *ocrResultCache) lookupLocked(key ocrCacheKey, byRegion bool) (ocr.Result, bool) {
 	c.pruneLocked(time.Now())
 	for i, e := range c.entries {
-		if e.key.settings != key.settings {
+		if e.key.nativePreview != key.nativePreview || e.key.settings != key.settings {
 			continue
 		}
 		if byRegion {

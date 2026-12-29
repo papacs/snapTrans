@@ -164,14 +164,14 @@ onBeforeUnmount(() => { ++sequence; if (signingIn.value) void cancelCodexLogin()
   <label v-if="config.provider === 'codex'" class="settings-toggle mt-4">
     <span class="min-w-0 pr-3">
       <span class="settings-toggle-title">{{ locale === 'en' ? 'Prioritize translation speed' : '翻译优先速度（推荐）' }}</span>
-      <span class="settings-toggle-description">{{ locale === 'en' ? 'Use concise translation instructions and light thinking on Luna. Replies keep the thinking setting above. Recent successful translations are reused locally.' : '翻译使用精简指令，Luna 使用轻量思考；回复仍使用上方强度。近期成功译文在本机复用。' }}</span>
+      <span class="settings-toggle-description">{{ locale === 'en' ? 'Uses shorter instructions, light thinking on Luna and recent results. With the optional local pack, short English and Chinese texts can show a draft while Codex translates. Replies keep the setting above.' : '翻译使用精简指令，Luna 使用轻量思考，近期成功译文在本机复用。安装本地快译包后，中英短句可先看快译，再由 Codex 精译。回复仍使用上方强度。' }}</span>
     </span>
     <input v-model="config.fastTranslation" data-testid="fast-translation" type="checkbox" class="peer sr-only" />
     <span class="settings-switch" aria-hidden="true" />
   </label>
   <label class="settings-toggle mt-4">
     <span class="min-w-0 pr-3">
-      <span class="settings-toggle-title">{{ locale === 'en' ? 'Read screenshots directly · skip OCR' : '直接看图 · 跳过 OCR' }}</span>
+      <span class="settings-toggle-title">{{ locale === 'en' ? 'Read screenshots directly · no OCR needed for final results' : '直接看图 · 精译跳过 OCR' }}</span>
       <span class="settings-toggle-description">{{ locale === 'en' ? 'Send the selected screenshot to a vision-capable model. Connection tests use a built-in color swatch, never your screen. Selected text still uses text input.' : '截图翻译和回复直接上传选区截图，需要支持图片的模型。连接测试使用内置色块，不上传屏幕内容；选词仍使用文字。' }}</span>
     </span>
     <input v-model="config.directImageInput" data-testid="direct-image-input" type="checkbox" class="peer sr-only" />

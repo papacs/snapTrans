@@ -189,7 +189,7 @@ func TestStaleWarmCheckoutCannotBorrowNewGeneration(t *testing.T) {
 	warmProcess.Lock()
 	current := warmProcess.idle
 	warmProcess.Unlock()
-	c, _, err := takeWarm(context.Background(), path, oldEpoch)
+	c, _, err := takeWarm(context.Background(), path, "", oldEpoch)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, c)
 	warmProcess.Lock()
@@ -211,7 +211,7 @@ func TestSpeculativeWarmPreservesLastUnusedConversation(t *testing.T) {
 	require.Same(t, prepared, c.prepared)
 	require.Equal(t, seq, c.seq, "a speculative direction must not replace the last-used session")
 	warmProcess.Unlock()
-	borrowed, epoch, err := takeWarm(context.Background(), path)
+	borrowed, epoch, err := takeWarm(context.Background(), path, "")
 	require.NoError(t, err)
 	id, err := borrowed.startThread(key.model, key.instructions, key.effort)
 	require.NoError(t, err)
@@ -237,7 +237,7 @@ func TestRequestedWarmReplacesOnlyMismatchedUnusedSession(t *testing.T) {
 	require.True(t, matched, "a known reply must prepare its actual prompt and saved effort")
 	require.NotNil(t, prepared)
 	require.NotEqual(t, old.id, prepared.id)
-	borrowed, epoch, err := takeWarm(context.Background(), path)
+	borrowed, epoch, err := takeWarm(context.Background(), path, "")
 	require.NoError(t, err)
 	var stats struct{ ThreadStarts, Unsubscribes, TurnStarts int }
 	require.NoError(t, borrowed.call("test/stats", nil, &stats))
@@ -361,7 +361,7 @@ func TestSessionRefillScopeReusesProcessForFreshRepairThenReplenishes(t *testing
 			return warmProcess.warming || warmProcess.idle != first || first.prepared != nil
 		}, 100*time.Millisecond, 5*time.Millisecond)
 	}
-	borrowed, epoch, err := takeWarm(ctx, path)
+	borrowed, epoch, err := takeWarm(ctx, path, "")
 	require.NoError(t, err)
 	require.Same(t, first, borrowed, "repair must reuse the authenticated runtime")
 	stats := preparedSessionStats(t, borrowed)
@@ -377,7 +377,7 @@ func TestSessionRefillScopeReusesProcessForFreshRepairThenReplenishes(t *testing
 		defer warmProcess.Unlock()
 		return !warmProcess.warming && warmProcess.idle == first && first.hasPreparedSession(key)
 	}, 5*time.Second, 10*time.Millisecond)
-	borrowed, epoch, err = takeWarm(context.Background(), path)
+	borrowed, epoch, err = takeWarm(context.Background(), path, "")
 	require.NoError(t, err)
 	require.Same(t, first, borrowed)
 	stats = preparedSessionStats(t, borrowed)
@@ -396,7 +396,7 @@ func TestSessionRefillScopeCannotReviveOldGeneration(t *testing.T) {
 	_, err := StreamFast(ctx, path, key.model, key.instructions, "source", key.effort, func(string) {})
 	require.NoError(t, err)
 	CloseIdle()
-	current, epoch, err := takeWarm(context.Background(), path)
+	current, epoch, err := takeWarm(context.Background(), path, "")
 	require.NoError(t, err)
 	returnWarm(current, current.cmd.Path, epoch)
 	finish()
@@ -405,7 +405,7 @@ func TestSessionRefillScopeCannotReviveOldGeneration(t *testing.T) {
 		defer warmProcess.Unlock()
 		return warmProcess.warming || warmProcess.idle != current
 	}, 100*time.Millisecond, 5*time.Millisecond)
-	borrowed, epoch, err := takeWarm(context.Background(), path)
+	borrowed, epoch, err := takeWarm(context.Background(), path, "")
 	require.NoError(t, err)
 	require.Same(t, current, borrowed)
 	require.Equal(t, float64(0), preparedSessionStats(t, borrowed)["threadStarts"], "an old batch must not prepare on a new generation")

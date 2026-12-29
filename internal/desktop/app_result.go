@@ -48,7 +48,8 @@ func (a *App) ReportTranslationTiming(generation int, mode, origin, milestone st
 		return
 	}
 	switch milestone {
-	case "first_visible", "done", "partial", "error", "cancel":
+	case "first_visible", "done", "partial", "error", "cancel",
+		"layout_original", "layout_partial", "layout_card", "layout_compact", "anchors_stable", "anchors_changed":
 		a.log.Infof("generation=%d input_mode=%s ui_origin=%s ui_event=%s elapsed_ms=%d", generation, mode, origin, milestone, elapsedMS)
 	}
 }

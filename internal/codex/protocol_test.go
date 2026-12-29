@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,28 @@ func protocolNotification(method string, params any) any {
 
 func protocolResult(id int, result any) any {
 	return map[string]any{"id": id, "result": result}
+}
+
+func TestTurnTimingRecordsStagesWithoutContent(t *testing.T) {
+	previous := slog.Default()
+	var logs bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+	c, _ := protocolConnection(t,
+		protocolResult(1, map[string]any{}),
+		protocolNotification("item/started", map[string]any{"threadId": "ready", "item": map[string]any{"type": "userMessage"}}),
+		protocolNotification("item/reasoning/textDelta", map[string]any{"threadId": "ready", "delta": "PRIVATE_REASONING"}),
+		protocolNotification("item/agentMessage/delta", map[string]any{"threadId": "ready", "delta": "PRIVATE_OUTPUT"}),
+		protocolNotification("turn/completed", map[string]any{"threadId": "ready", "turn": map[string]any{"status": "completed"}}),
+		protocolResult(2, map[string]any{}),
+	)
+	c.prepared = &preparedThread{key: sessionKey{model: "model", instructions: "PRIVATE_PROMPT"}, id: "ready", preparedAt: time.Now().Add(-time.Second)}
+	_, err := c.stream("model", "PRIVATE_PROMPT", "PRIVATE_INPUT", "", func(string) {}, "PRIVATE_IMAGE")
+	require.NoError(t, err)
+	for _, field := range []string{"prepared_age_ms", "input_ready_ms", "first_activity_ms", "first_delta_ms"} {
+		require.Regexp(t, field+"=[0-9]+", logs.String())
+	}
+	require.NotContains(t, logs.String(), "PRIVATE_")
 }
 
 func TestStreamIgnoresUnrelatedNotificationShapes(t *testing.T) {

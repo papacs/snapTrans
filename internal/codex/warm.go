@@ -14,19 +14,17 @@ import (
 // fresh ephemeral conversation, so messages and instructions cannot carry over.
 var warmProcess struct {
 	sync.Mutex
-	idle            *connection
-	path            string
-	timer           *time.Timer
-	epoch           uint64
-	warming         bool
-	ready           chan struct{}
-	sessionStarting chan struct{}
-	warmingPath     string
-	cancelWarm      context.CancelFunc
-	active          int
+	idle    *connection
+	path    string
+	timer   *time.Timer
+	epoch   uint64
+	warming bool
+	warmHandoff
+	warmingPath string
+	active      int
 }
 
-func takeWarm(ctx context.Context, path string, expectedEpoch ...uint64) (*connection, uint64, error) {
+func takeWarm(ctx context.Context, path, model string, expectedEpoch ...uint64) (*connection, uint64, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
@@ -61,11 +59,26 @@ func takeWarm(ctx context.Context, path string, expectedEpoch ...uint64) (*conne
 	if ctx.Err() != nil {
 		return nil, epoch, ctx.Err()
 	}
+	c, err = startRuntime(ctx, path, resolved, model)
+	return c, epoch, err
+}
+
+func startRuntime(ctx context.Context, path, resolved, model string) (*connection, error) {
 	// The process lifetime outlives a single request; only an actively borrowed
 	// request can cancel it. This preserves cancellation without killing reuse.
 	lifetime, cancel := context.WithCancel(context.Background())
 	stop := context.AfterFunc(ctx, cancel)
-	c, err = start(lifetime, resolved)
+	var catalog string
+	if path == "" {
+		catalog = inferenceCatalog(ctx, resolved, model)
+	}
+	c, err := startServer(lifetime, resolved, catalog)
+	if err != nil && catalog != "" && ctx.Err() == nil {
+		// A concurrently replaced cache or incompatible schema must never
+		// prevent a normal launch. No turn has been submitted at this point.
+		slog.Warn("Codex local catalog unavailable, using native discovery")
+		c, err = start(lifetime, resolved)
+	}
 	stopped := stop()
 	if err != nil || !stopped || ctx.Err() != nil {
 		cancel()
@@ -75,11 +88,11 @@ func takeWarm(ctx context.Context, path string, expectedEpoch ...uint64) (*conne
 		if ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
 			err = ctx.Err()
 		}
-		return nil, epoch, err
+		return nil, err
 	}
 	c.processCancel = cancel
 	c.ctx = ctx
-	return c, epoch, nil
+	return c, nil
 }
 
 func returnWarm(c *connection, path string, epoch uint64) {
@@ -123,9 +136,7 @@ func CloseIdle() {
 	warmProcess.epoch++
 	cancel := warmProcess.cancelWarm
 	warmProcess.warming = false
-	warmProcess.cancelWarm = nil
-	warmProcess.ready = nil
-	warmProcess.sessionStarting = nil
+	warmProcess.warmHandoff = warmHandoff{}
 	if warmProcess.timer != nil {
 		warmProcess.timer.Stop()
 		warmProcess.timer = nil
@@ -141,8 +152,12 @@ func CloseIdle() {
 
 // Warm prepares only the local process. Network setup must not be discarded
 // when a foreground request takes over shortly after selection starts.
-func Warm(ctx context.Context, path string, _ ...string) error {
-	return warm(ctx, path, nil, nil)
+func Warm(ctx context.Context, path string, models ...string) error {
+	var model string
+	if len(models) != 0 {
+		model = models[0]
+	}
+	return warmWithPolicy(ctx, path, model, nil, nil, false)
 }
 
 // WarmSession opportunistically prepares one unused ephemeral conversation.
@@ -159,7 +174,7 @@ func WarmSessionRequested(ctx context.Context, path, model, instructions, effort
 	warmProcess.Lock()
 	epoch := warmProcess.epoch
 	warmProcess.Unlock()
-	return warmWithPolicy(ctx, path, &sessionKey{model: model, instructions: instructions, effort: effort}, &epoch, true)
+	return warmWithPolicy(ctx, path, model, &sessionKey{model: model, instructions: instructions, effort: effort}, &epoch, true)
 }
 
 type sessionRefillContextKey struct{}
@@ -230,10 +245,10 @@ func refillSession(next sessionRefill) {
 }
 
 func warm(ctx context.Context, path string, key *sessionKey, expectedEpoch *uint64) error {
-	return warmWithPolicy(ctx, path, key, expectedEpoch, false)
+	return warmWithPolicy(ctx, path, key.model, key, expectedEpoch, false)
 }
 
-func warmWithPolicy(ctx context.Context, path string, key *sessionKey, expectedEpoch *uint64, requested bool) error {
+func warmWithPolicy(ctx context.Context, path, model string, key *sessionKey, expectedEpoch *uint64, requested bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -271,8 +286,16 @@ func warmWithPolicy(ctx context.Context, path string, key *sessionKey, expectedE
 	warmProcess.cancelWarm = cancel
 	warmProcess.warmingPath = path
 	admittedEpoch := warmProcess.epoch
+	warmProcess.admittedEpoch = admittedEpoch
 	ready := make(chan struct{})
 	warmProcess.ready = ready
+	runtimeReady := make(chan struct{})
+	warmProcess.runtimeReady = runtimeReady
+	// Checkout of an existing runtime may itself refresh the subscription.
+	alreadyStarted := warmProcess.idle != nil
+	if alreadyStarted {
+		close(runtimeReady)
+	}
 	sessionStarting := make(chan struct{})
 	warmProcess.sessionStarting = sessionStarting
 	warmProcess.Unlock()
@@ -280,17 +303,20 @@ func warmWithPolicy(ctx context.Context, path string, key *sessionKey, expectedE
 		warmProcess.Lock()
 		if warmProcess.ready == ready {
 			warmProcess.warming = false
-			warmProcess.cancelWarm = nil
+			warmProcess.warmHandoff = warmHandoff{}
 		}
 		close(ready)
 		warmProcess.Unlock()
 	}()
-	c, epoch, err := takeWarm(ctx, path, admittedEpoch)
+	c, epoch, err := takeWarm(ctx, path, model, admittedEpoch)
 	if err != nil {
 		return err
 	}
 	stop := context.AfterFunc(ctx, c.close)
 	if key != nil {
+		if !alreadyStarted {
+			close(runtimeReady)
+		}
 		if err = c.requireSubscription(); err == nil {
 			// Foreground work can briefly wait for this last setup stage rather
 			// than discarding the process and repeating subscription discovery.
@@ -347,10 +373,10 @@ func streamFast(ctx context.Context, path, model, instructions, input, effort st
 func streamFastAttempt(ctx context.Context, cancel context.CancelCauseFunc, path, model, instructions, input, effort string, firstOutputTimeout time.Duration, onToken func(string), images ...string) (string, error) {
 	warmProcess.Lock()
 	warmProcess.active++
-	ready := warmProcess.ready
-	sessionStarting := warmProcess.sessionStarting
-	cancelWarm := warmProcess.cancelWarm
-	waiting := warmProcess.warming && warmProcess.warmingPath == path
+	var handoff warmHandoff
+	if warmProcess.warming && warmProcess.warmingPath == path {
+		handoff = warmProcess.warmHandoff
+	}
 	warmProcess.Unlock()
 	var refillEpoch uint64
 	refill := false
@@ -367,41 +393,8 @@ func streamFastAttempt(ctx context.Context, cancel context.CancelCauseFunc, path
 			}
 		}
 	}()
-	if waiting {
-		started := time.Now()
-		// Prewarming is optional. Never spend the translation's timeout waiting
-		// for a background handshake that may itself be stuck on the network.
-		timer := time.NewTimer(150 * time.Millisecond)
-		defer timer.Stop()
-	waitForWarm:
-		for {
-			select {
-			case <-ready:
-				break waitForWarm
-			case <-sessionStarting:
-				sessionStarting = nil
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
-				// The authenticated runtime is already usable. Bound only the
-				// remaining unused-thread setup, including a mismatched prompt.
-				timer.Reset(time.Second)
-			case <-timer.C:
-				if cancelWarm != nil {
-					cancelWarm()
-				}
-				break waitForWarm
-			case <-ctx.Done():
-				return "", ctx.Err()
-			}
-		}
-		slog.Info("Codex prewarm wait", "elapsed_ms", time.Since(started).Milliseconds())
-	}
 	connectionStarted := time.Now()
-	c, epoch, err := takeWarm(ctx, path)
+	c, epoch, err := handoff.checkout(ctx, path, model)
 	slog.Info("Codex connection setup", "elapsed_ms", time.Since(connectionStarted).Milliseconds(), "success", err == nil)
 	if err != nil {
 		return "", err

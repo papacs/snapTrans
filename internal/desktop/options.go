@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"snaptrans/internal/config"
+	"snaptrans/internal/localmt"
 	"snaptrans/internal/logfile"
 
 	"github.com/wailsapp/wails/v2"
@@ -37,6 +38,9 @@ func (app *App) run(opts *options.App, runWindow func(*options.App) error) error
 	app.windowStarted = time.Now()
 	if app.configStore != nil {
 		app.initLog()
+		if worker := localmt.Installed(app.lifetimeContext()); worker != nil {
+			app.preview = worker
+		}
 		app.syncOCRWorker(app.cfg)
 	}
 	err := runWindow(opts)

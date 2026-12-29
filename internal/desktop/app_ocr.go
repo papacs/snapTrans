@@ -62,20 +62,20 @@ func (a *App) syncOCRWorker(cfg config.Config) {
 	if previous != nil {
 		previous.Close()
 	}
-	if next != nil && !cfg.DirectImageInput {
+	if next != nil && (!cfg.DirectImageInput || a.canPreview(cfg, warmTranslationDirection(cfg))) {
 		go a.warmOCRWorker(next)
 	}
 }
 
-// Start on capture, while the user is drawing the selection. Text selection,
-// screenshot editing and direct vision don't need an eager OCR process.
+// Start while the user is drawing. Direct vision only needs OCR for a draft.
 func (a *App) warmCaptureOCR(mode string, epoch uint64) {
 	if mode != "translate" && mode != "reply" {
 		return
 	}
 	a.mu.Lock()
 	worker := a.ocrWorker
-	needed := !a.shuttingDown && a.captureEpoch == epoch && a.cfg.PersistentOCR && !a.cfg.DirectImageInput
+	preview := mode == "translate" && a.canPreview(a.cfg, warmTranslationDirection(a.cfg))
+	needed := !a.shuttingDown && a.captureEpoch == epoch && a.cfg.PersistentOCR && (!a.cfg.DirectImageInput || preview)
 	a.mu.Unlock()
 	if worker != nil && needed {
 		go a.warmOCRWorker(worker)

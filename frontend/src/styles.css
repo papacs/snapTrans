@@ -175,9 +175,17 @@ summary:focus-visible,
   transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease;
 }
 
+.result-tool {
+  @apply inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-200 dark:hover:bg-white/10 dark:hover:text-white;
+}
+
+.result-divider {
+  @apply mx-1 h-4 w-px bg-slate-200 dark:bg-white/15;
+}
+
 .result-toolbar button:disabled {
   cursor: not-allowed;
-  opacity: 0.4;
+  opacity: 0.55;
 }
 
 .capture-hint {

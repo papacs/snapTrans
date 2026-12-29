@@ -65,7 +65,7 @@ onBeforeUnmount(dismiss);
 <template>
   <button ref="anchor" type="button" data-testid="retranslate" :title="title" :aria-label="title"
     aria-haspopup="dialog" :aria-expanded="open" @click="toggle"
-    class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-slate-100 dark:hover:bg-zinc-800">
+    class="result-tool w-8">
     <RefreshCw class="h-4 w-4" />
   </button>
   <aside v-if="open" ref="panel" role="dialog" tabindex="-1" :aria-label="title" data-testid="retranslate-menu"

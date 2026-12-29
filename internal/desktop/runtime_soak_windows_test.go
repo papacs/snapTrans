@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
 	"snaptrans/internal/capture"
 	"snaptrans/internal/config"
+	"snaptrans/internal/localmt"
 )
 
 // Run separately from the placement test (one Wails instance per process).
@@ -92,13 +94,32 @@ func TestHiddenWebViewSoak(t *testing.T) {
 	// only for the separate alternating-selection benchmark.
 	cfg.RecordHistory = os.Getenv("SNAPTRANS_TEST_ALTERNATE_REGIONS") == "1"
 	cfg.AutoCopy, cfg.DirectImageInput = false, false
+	preview := os.Getenv("SNAPTRANS_TEST_PREVIEW") == "1"
+	if preview {
+		// Run the isolated protocol fixture, never an installed subscription CLI.
+		fake := filepath.Join(t.TempDir(), "codex-fixture.exe")
+		output, err := exec.Command("go", "test", "-c", "-o", fake, "../codex").CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		t.Setenv("SNAPTRANS_CODEX_FAKE", "prepared-preview")
+		cfg.Provider, cfg.CodexPath, cfg.CodexModel = "codex", fake, "test-model"
+		cfg.FastTranslation, cfg.DirectImageInput, cfg.AutoDirection = true, true, true
+		worker := localmt.Installed(app.lifetimeContext())
+		require.NotNil(t, worker)
+		app.preview = worker
+		t.Cleanup(app.stopBackgroundWork)
+	}
 	cfg.OCRIdleMinutes = 1
 	cfg.LowMemoryMode = os.Getenv("SNAPTRANS_TEST_LOW_MEMORY") == "1"
 	store := config.NewStoreAt(filepath.Join(t.TempDir(), "config.json"), "")
 	require.NoError(t, store.Save(cfg))
 	opts := NewOptions(app, os.DirFS("../../frontend/dist"), store)
 	require.Equal(t, cfg.LowMemoryMode, opts.Windows.WebviewGpuIsDisabled)
-	require.Equal(t, server.URL, app.cfg.BaseURL)
+	if preview {
+		require.Equal(t, cfg.CodexPath, app.cfg.CodexPath)
+		require.True(t, app.canPreview(app.cfg, warmTranslationDirection(app.cfg)))
+	} else {
+		require.Equal(t, server.URL, app.cfg.BaseURL)
+	}
 	stage := os.Getenv("SNAPTRANS_TEST_WARM_STAGE")
 	switch stage {
 	case "", "capture":
@@ -141,7 +162,9 @@ func TestHiddenWebViewSoak(t *testing.T) {
 	default:
 		t.Fatal("WebView did not initialize")
 	}
-	require.Equal(t, int64(n), requests.Load())
+	if !preview {
+		require.Equal(t, int64(n), requests.Load())
+	}
 	t.Log("original preview restored on pointer release, native pin count checked")
 	t.Logf("cycles=%d local_streams=%d", n, requests.Load())
 }
@@ -178,7 +201,12 @@ func exerciseWebView(ctx context.Context, app *App, sample capture.Result, n int
 		return nil
 	}
 	started := make(chan time.Time, 1)
-	defer wr.EventsOn(ctx, "ocr-start", func(_ ...any) { started <- time.Now() })()
+	preview := os.Getenv("SNAPTRANS_TEST_PREVIEW") == "1"
+	startEvent := "ocr-start"
+	if preview {
+		startEvent = "translation-start"
+	}
+	defer wr.EventsOn(ctx, startEvent, func(_ ...any) { started <- time.Now() })()
 	delays := make([]time.Duration, 0, n)
 	type timing struct {
 		release, token, elapsed time.Duration
@@ -199,7 +227,7 @@ func exerciseWebView(ctx context.Context, app *App, sample capture.Result, n int
 	releaseTimes, tokenTimes := make([]time.Duration, 0, n), make([]time.Duration, 0, n)
 	streamed := 0
 	alternate := app.cfg.RecordHistory
-	wr.WindowExecJS(ctx, "window.testAlternate = "+strconv.FormatBool(alternate)+";"+webViewDriver)
+	wr.WindowExecJS(ctx, "window.testPreview="+strconv.FormatBool(preview)+";window.testAlternate = "+strconv.FormatBool(alternate)+";"+webViewDriver)
 	if err := expect("ready"); err != nil {
 		return err
 	}
@@ -216,6 +244,9 @@ func exerciseWebView(ctx context.Context, app *App, sample capture.Result, n int
 			return fmt.Errorf("capture %d rejected", i)
 		}
 		app.warmCaptureOCR("translate", id)
+		if preview {
+			go app.warmPreview(ctx)
+		}
 		// Reproduce a shortcut in the interval before the listener handshake.
 		// The hidden driver is installed first to prevent any visible window.
 		early := i == 1 && os.Getenv("SNAPTRANS_TEST_EARLY_CAPTURE") == "1"
@@ -290,7 +321,10 @@ func exerciseWebView(ctx context.Context, app *App, sample capture.Result, n int
 		}
 		logf("screenshot editor toolbar loaded")
 	}
-	reportLatency(logf, "publish to OCR start (synthetic drag)", delays)
+	reportLatency(logf, "publish to "+startEvent+" (synthetic drag)", delays)
+	if preview && n > 1 {
+		reportLatency(logf, "warm release to first DOM text", append([]time.Duration{}, releaseTimes[1:]...))
+	}
 	reportLatency(logf, "release to first DOM text", releaseTimes)
 	reportLatency(logf, "first content token to DOM text", tokenTimes)
 	logf("text rendered before completion: %d/%d", streamed, n)
@@ -310,7 +344,7 @@ const webViewDriver = `(()=>{
  api.ShowCaptureWindowForCapture=hidden;
  if(api.ShowCaptureWindowForCapture!==hidden) throw Error("show override failed");
  const translate=api.TranslateRegion;
- api.TranslateRegion=(r,...args)=>translate({...r,refresh:true},...args);
+ if(!window.testPreview) api.TranslateRegion=(r,...args)=>translate({...r,refresh:true},...args);
  const find=id=>document.querySelector('[data-testid="'+id+'"]');
  const marker=id=>"sample"+String(id).replace(/\d/g,d=>String.fromCharCode(97+Number(d)));
  let phase="ready",cycle=0,released=0,tokenAt=0,measured=false,complete=false;
@@ -333,6 +367,7 @@ const webViewDriver = `(()=>{
     closeResult();
  };
  window.runtime.EventsOn("translation-token",e=>{if(!tokenAt&&e.token.includes("sample"))tokenAt=performance.now()});
+ window.runtime.EventsOn("translation-preview",e=>{if(window.testPreview&&(e.token?.trim()||e.rows?.some(Boolean)))tokenAt=performance.now()});
  window.runtime.EventsOn("translation-done",()=>{complete=true});
  window.runtime.EventsOn("workflow-error",e=>send("error "+e.stage+" "+e.message));
  new MutationObserver(()=>{
@@ -341,21 +376,24 @@ const webViewDriver = `(()=>{
         const el=find("capture-hint").closest("section");
         const mouse=(type,x,y)=>el.dispatchEvent(new MouseEvent(type,{clientX:x,clientY:y,button:0,bubbles:true}));
         mouse("mousedown",0,0);
-        const right=innerWidth-(window.testAlternate&&cycle%2 ? 80 : 1);
-        mouse("mousemove",right,innerHeight-1);
+        const right=window.testPreview?innerWidth*700/1920:innerWidth-(window.testAlternate&&cycle%2 ? 80 : 1);
+        const bottom=window.testPreview?innerHeight*160/1080:innerHeight-1;
+        mouse("mousemove",right,bottom);
         measured=false;complete=false;tokenAt=0;released=performance.now();
-        mouse("mouseup",right,innerHeight-1);
+        mouse("mouseup",right,bottom);
     } else if(phase==="running"&&find("screenshot-toolbar")){
         phase="editor";
         send("editor");
-    } else if(phase==="running"&&find("result-panel")?.textContent.includes(marker(cycle+1))){
+    } else if(phase==="running"&&(window.testPreview ?
+        find("local-preview-status") && find("result-content")?.textContent.trim() :
+        find("result-panel")?.textContent.includes(marker(cycle+1)))){
         if(!measured){
           const now=performance.now();
           if(!tokenAt) return send("content token missing");
           window.runtime.EventsEmit("test-first",Math.round((now-released)*1000),Math.round((now-tokenAt)*1000),!complete);
           measured=true;
         }
-        if(!find("retranslate"))return;
+        if(!window.testPreview&&!find("retranslate"))return;
         if (cycle===0) {
            phase="comparing";
            compareOriginal().catch(e=>send(String(e)));

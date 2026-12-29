@@ -87,6 +87,17 @@ func (a *App) prewarmTranslationConnection() {
 	a.prewarmCaptureConnection("translate")
 }
 
+func warmTranslationDirection(cfg config.Config) translator.Direction {
+	if !cfg.AutoDirection {
+		return translator.NormalizeDirection(cfg.TargetLanguage)
+	}
+	if cfg.DirectImageInput {
+		return translator.DirectionAuto
+	}
+	// The OCR request will resolve the direction locally once it has text.
+	return translator.DirectionToChinese
+}
+
 func (a *App) prewarmCaptureConnection(mode string) {
 	if mode != "translate" && mode != "reply" {
 		return
@@ -95,23 +106,21 @@ func (a *App) prewarmCaptureConnection(mode string) {
 	if parent == nil {
 		return
 	}
+	if mode == "translate" && a.canPreview(cfg, warmTranslationDirection(cfg)) {
+		go a.warmPreview(parent)
+	}
 	if cfg.Provider == "codex" {
 		ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 		go func() {
 			defer cancel()
 			var err error
 			if cfg.DirectImageInput || mode == "reply" {
-				// The reply scene lives in frontend session state. Prepare its
-				// exact thread only after WarmReply receives that known shape.
+				// Prepare the exact session once the shortcut resolves to a
+				// manual capture, or the frontend supplies the reply scene.
 				err = codex.Warm(ctx, cfg.CodexPath, cfg.CodexModel)
 			} else {
-				// Only automatic mode needs a prediction before we have the text.
-				direction := translator.NormalizeDirection(cfg.TargetLanguage)
-				if cfg.AutoDirection {
-					direction = translator.DirectionToChinese
-				}
 				client := translator.NewOpenAICompatible(translationTaskOptions(cfg))
-				err = client.WarmTranslation(ctx, direction)
+				err = client.WarmTranslation(ctx, warmTranslationDirection(cfg))
 			}
 			if err != nil && parent.Err() == nil && !errors.Is(err, context.Canceled) && a.log != nil {
 				a.log.Errorf("Codex warm-up failed error_class=%s", logfile.ErrorClass(err))
@@ -132,6 +141,30 @@ func (a *App) prewarmCaptureConnection(mode string) {
 	}
 
 	go a.runTranslationWarmup(parent, cfg, target)
+}
+
+// Only a manual translation capture reaches this point. Starting the app,
+// saving settings and translating native selected text need no vision session.
+func (a *App) warmVisionCapture(epoch uint64) {
+	cfg, parent := a.translationWarmSnapshot()
+	if parent == nil || cfg.Provider != "codex" || !cfg.DirectImageInput {
+		return
+	}
+	capture := a.captureContext(epoch)
+	if capture.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(capture, 20*time.Second)
+	stop := context.AfterFunc(parent, cancel)
+	go func() {
+		defer cancel()
+		defer stop()
+		client := translator.NewOpenAICompatible(translationTaskOptions(cfg))
+		err := client.WarmImageTranslation(ctx, warmTranslationDirection(cfg))
+		if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) && a.log != nil {
+			a.log.Errorf("Codex vision warm-up failed error_class=%s", logfile.ErrorClass(err))
+		}
+	}()
 }
 
 // WarmReply receives only the upcoming reply shape, never captured content.

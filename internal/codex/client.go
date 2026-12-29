@@ -68,6 +68,7 @@ type preparedThread struct {
 	key             sessionKey
 	id              string
 	accountRevision uint64
+	preparedAt      time.Time
 }
 
 // Connections are exclusively borrowed: auth operations use private processes,
@@ -91,6 +92,10 @@ type connection struct {
 }
 
 func start(ctx context.Context, path string) (*connection, error) {
+	return startServer(ctx, path, "")
+}
+
+func startServer(ctx context.Context, path, catalog string) (*connection, error) {
 	path, err := resolveExecutable(path)
 	if err != nil {
 		return nil, err
@@ -106,6 +111,10 @@ func start(ctx context.Context, path string) (*connection, error) {
 		"-c", "features.plugin_discovery_prefetch=false", "-c", "features.skill_search=false",
 		"-c", "features.apps=false", "-c", "features.skip_host_skill_discovery=true",
 		"-c", "skills.bundled.enabled=false", "-c", "skills.include_instructions=false")
+	if catalog != "" {
+		quoted, _ := json.Marshal(catalog)
+		cmd.Args = append(cmd.Args, "-c", "model_catalog_json="+string(quoted))
+	}
 	cmd.Dir = dir
 	cmd.WaitDelay = 2 * time.Second
 	configureCommand(cmd)
@@ -135,7 +144,7 @@ func start(ctx context.Context, path string) (*connection, error) {
 		_ = os.Remove(dir)
 		return nil, fmt.Errorf("guard Codex process: %w", err)
 	}
-	slog.Info("Codex runtime started", "path", path, "process_id", cmd.Process.Pid)
+	slog.Info("Codex runtime started", "path", path, "process_id", cmd.Process.Pid, "local_catalog", catalog != "")
 	c := &connection{ctx: ctx, cmd: cmd, in: in, out: bufio.NewScanner(out), dir: dir, processGuard: guard}
 	c.out.Buffer(make([]byte, 4096), 4<<20)
 	err = c.call("initialize", map[string]any{"clientInfo": map[string]string{
@@ -505,7 +514,7 @@ func (c *connection) prepareSession(key sessionKey) error {
 	if err != nil {
 		return err
 	}
-	c.prepared = &preparedThread{key: key, id: id, accountRevision: revision}
+	c.prepared = &preparedThread{key: key, id: id, accountRevision: revision, preparedAt: time.Now()}
 	return nil
 }
 
@@ -575,6 +584,7 @@ func (c *connection) streamWithProgress(model, instructions, input, effort strin
 	if err != nil {
 		return "", err
 	}
+	prepared := c.prepared
 	threadID, err := c.startThread(model, instructions, effort)
 	if err != nil {
 		return "", err
@@ -592,12 +602,22 @@ func (c *connection) streamWithProgress(model, instructions, input, effort strin
 	c.seq++
 	requestID := c.seq
 	turnStarted := time.Now()
+	// All offsets are from turn/start. Missing stages stay at -1, including
+	// on cancellation. Never log the input, instructions or response.
+	preparedAge, inputReadyMS, activityMS, deltaMS := int64(-1), int64(-1), int64(-1), int64(-1)
+	if prepared != nil && prepared.id == threadID && !prepared.preparedAt.IsZero() {
+		preparedAge = turnStarted.Sub(prepared.preparedAt).Milliseconds()
+	}
+	defer func() {
+		slog.Info("Codex turn timing", "process_id", c.processID(), "prepared_age_ms", preparedAge,
+			"input_ready_ms", inputReadyMS, "first_activity_ms", activityMS, "first_delta_ms", deltaMS)
+	}()
 	if err := c.send(map[string]any{"id": requestID, "method": "turn/start", "params": turn}); err != nil {
 		return "", err
 	}
 	var output strings.Builder
 	var lastUpstreamError string
-	var acknowledged, completed, inputReady bool
+	var acknowledged, completed bool
 	var acknowledgementTimer *time.Timer
 	defer func() {
 		if acknowledgementTimer != nil {
@@ -659,14 +679,19 @@ streamLoop:
 		switch msg.Method {
 		case "turn/started", "item/started", "item/reasoning/textDelta", "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded":
 			if msg.Method == "item/started" && event.Item.Type == "userMessage" {
-				if !inputReady && onProgress != nil {
-					onProgress(progressInputReady)
+				if inputReadyMS < 0 {
+					inputReadyMS = time.Since(turnStarted).Milliseconds()
+					if onProgress != nil {
+						onProgress(progressInputReady)
+					}
 				}
-				inputReady = true
 				continue
 			}
 			if msg.Method == "item/started" && event.Item.Type != "reasoning" && event.Item.Type != "agentMessage" {
 				continue
+			}
+			if activityMS < 0 && msg.Method != "turn/started" {
+				activityMS = time.Since(turnStarted).Milliseconds()
 			}
 			if onProgress != nil {
 				onProgress(msg.Method)
@@ -680,6 +705,12 @@ streamLoop:
 				}
 			}
 		case "item/agentMessage/delta":
+			if deltaMS < 0 && event.Delta != "" {
+				deltaMS = time.Since(turnStarted).Milliseconds()
+				if activityMS < 0 {
+					activityMS = deltaMS
+				}
+			}
 			output.WriteString(event.Delta)
 			onToken(event.Delta)
 		case "turn/completed":

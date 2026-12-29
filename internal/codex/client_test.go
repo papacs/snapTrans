@@ -26,12 +26,22 @@ func TestMain(m *testing.M) {
 }
 
 func fakeServer(mode string) {
+	if strings.HasPrefix(mode, "catalog-") {
+		if len(os.Args) == 2 && os.Args[1] == "--version" {
+			fmt.Println("codex-cli 0.180.0-alpha.5.1")
+			return
+		}
+		if mode == "catalog-rejected" && strings.Contains(strings.Join(os.Args, " "), "model_catalog_json=") {
+			os.Exit(2)
+		}
+	}
 	accountReads := 0
 	modelReads, configReads, threadStarts, turnStarts, unsubscribes := 0, 0, 0, 0, 0
 	lastUnsubscribed := ""
 	var turnThreads, threadInstructions []string
 	var threadEffort any
 	input := bufio.NewScanner(os.Stdin)
+	input.Buffer(nil, 20<<20) // A screenshot request can exceed Scanner's 64 KiB default.
 	write := func(value any) { _ = json.NewEncoder(os.Stdout).Encode(value) }
 	notify := func(method string, params any) { write(map[string]any{"method": method, "params": params}) }
 	for input.Scan() {
@@ -56,6 +66,19 @@ func fakeServer(mode string) {
 			respond(map[string]any{})
 		case "account/read":
 			accountReads++
+			if mode == "prepared-account-handoff" {
+				if firstFakeAttempt() {
+					holdFakeWarmup()
+				} else {
+					_ = os.WriteFile(os.Getenv("SNAPTRANS_CODEX_FAKE_WARM_READY")+".fallback", nil, 0600)
+					time.Sleep(time.Minute)
+					return
+				}
+			}
+			if mode == "prepared-account-hang" && firstFakeAttempt() {
+				time.Sleep(time.Minute)
+				return
+			}
 			if mode == "one-auth-only" && accountReads > 1 {
 				write(map[string]any{"id": request.ID, "error": map[string]any{"message": "account read repeated"}})
 				continue
@@ -94,14 +117,7 @@ func fakeServer(mode string) {
 				return
 			}
 			if mode == "prepared-handoff" && threadStarts == 1 {
-				marker := os.Getenv("SNAPTRANS_CODEX_FAKE_WARM_READY")
-				_ = os.WriteFile(marker, []byte(strconv.Itoa(os.Getpid())), 0600)
-				for {
-					if _, err := os.Stat(marker + ".release"); err == nil {
-						break
-					}
-					time.Sleep(10 * time.Millisecond)
-				}
+				holdFakeWarmup()
 			}
 			if mode == "prepared-setup-fail" && threadStarts == 1 {
 				write(map[string]any{"id": request.ID, "error": map[string]any{"message": "thread setup failed"}})
@@ -193,7 +209,7 @@ func fakeServer(mode string) {
 				notify("turn/completed", map[string]any{"threadId": threadID, "turn": map[string]any{"status": "completed"}})
 				continue
 			}
-			if (mode == "first-output-hang" && firstFakeAttempt()) || mode == "no-output" {
+			if (mode == "first-output-hang" && firstFakeAttempt()) || mode == "no-output" || mode == "prepared-preview" {
 				respond(map[string]any{"turn": map[string]any{"id": "turn-test"}})
 				notify("item/started", map[string]any{"threadId": threadID, "item": map[string]any{"type": "userMessage"}})
 				time.Sleep(time.Minute)
@@ -300,6 +316,17 @@ func fakeServer(mode string) {
 			fmt.Fprintln(os.Stderr, "unexpected request", request.Method)
 			os.Exit(3)
 		}
+	}
+}
+
+func holdFakeWarmup() {
+	marker := os.Getenv("SNAPTRANS_CODEX_FAKE_WARM_READY")
+	_ = os.WriteFile(marker, []byte(strconv.Itoa(os.Getpid())), 0600)
+	for {
+		if _, err := os.Stat(marker + ".release"); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

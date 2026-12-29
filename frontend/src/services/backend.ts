@@ -67,7 +67,8 @@ export type TranslationTiming = {
   generation: number;
   mode: "ocr" | "image" | "selection";
   origin: "release" | "retry" | "selection";
-  milestone: "first_visible" | "done" | "error" | "partial" | "cancel";
+  milestone: "first_visible" | "done" | "error" | "partial" | "cancel" |
+    "layout_original" | "layout_partial" | "layout_card" | "layout_compact" | "anchors_stable" | "anchors_changed";
   elapsedMS: number;
 };
 
@@ -114,6 +115,9 @@ export interface GenerationEvent {
 export interface TranslationTokenEvent extends GenerationEvent {
   token: string;
 }
+
+export type TranslationPreviewEvent = TranslationTokenEvent |
+  (TranslationDirectionEvent & {rows: string[]});
 
 export interface TranslationDirectionEvent extends GenerationEvent {
   direction: TranslationDirection;
@@ -179,6 +183,7 @@ type EventName =
   | "translation-direction"
   | "translation-start"
   | "translation-token"
+  | "translation-preview"
   | "translation-done"
   | "workflow-error"
   | "settings-open";

@@ -15,7 +15,16 @@ import (
 )
 
 func (a *App) processVisionRegion(ctx context.Context, cfg config.Config, frame image.Image, region TranslateRegionRequest, direction translator.Direction, generation int, started time.Time) {
-	dataURL, err := capture.EncodeVisionCropContext(ctx, frame, region.bounds(frame))
+	rect := region.bounds(frame)
+	if cfg.Provider == "codex" && cfg.FastTranslation && cfg.SystemPrompt == "" && cfg.Glossary == "" {
+		rect = capture.TrimVisionMargins(frame, rect)
+	}
+	if a.canPreview(cfg, direction) {
+		plan := visionPlan{selection: region.bounds(frame), content: rect}
+		region.X, region.Y, region.Width, region.Height = rect.Min.X, rect.Min.Y, rect.Dx(), rect.Dy()
+		a.startVisionLayout(ctx, cfg, frame, region, direction, generation, started, plan)
+	}
+	dataURL, err := capture.EncodeVisionCropContext(ctx, frame, rect)
 	if ctx.Err() != nil {
 		return
 	}

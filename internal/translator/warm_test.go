@@ -119,6 +119,14 @@ func TestReplyWarmInstructionsMatchActualSceneLocaleAndInput(t *testing.T) {
 	}
 }
 
+func TestImageWarmupRespectsCancellationAndKeepsReplyEffort(t *testing.T) {
+	client := NewOpenAICompatible(Options{Provider: "codex", Model: "gpt-6-luna", FastTranslation: true, CodexReasoningEffort: "high"})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorIs(t, client.WarmImageTranslation(ctx, DirectionAuto), context.Canceled)
+	require.Equal(t, "high", client.options.CodexReasoningEffort)
+}
+
 func TestReplyWarmupRejectsUnknownSceneAndPreservesOptions(t *testing.T) {
 	client := NewOpenAICompatible(Options{Provider: "codex", Model: "gpt-6-luna", FastTranslation: true, CodexReasoningEffort: "high"})
 	original := client.options

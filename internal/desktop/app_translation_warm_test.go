@@ -4,11 +4,23 @@ import (
 	"context"
 	"image"
 	"snaptrans/internal/config"
+	"snaptrans/internal/translator"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestVisionWarmUsesActualRequestDirection(t *testing.T) {
+	cfg := config.Default()
+	cfg.TargetLanguage = "to-th"
+	cfg.AutoDirection = true
+	require.Equal(t, translator.DirectionToChinese, warmTranslationDirection(cfg))
+	cfg.DirectImageInput = true
+	require.Equal(t, translator.DirectionAuto, warmTranslationDirection(cfg))
+	cfg.AutoDirection = false
+	require.Equal(t, translator.DirectionToThai, warmTranslationDirection(cfg))
+}
 
 func TestTranslationWarmStateThrottlesSuccessfulWarmups(t *testing.T) {
 	var state translationWarmState

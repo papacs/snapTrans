@@ -96,6 +96,8 @@ func TestVisionThaiTargetsAndTerminology(t *testing.T) {
 				require.Equal(t, tc.body, output)
 				if i == 0 {
 					req := <-requests
+					require.Equal(t, client.imageTranslationPrompt(tc.direction), req.Messages[0].Content)
+					require.NotContains(t, req.Messages[0].Content, image)
 					require.Equal(t, image, req.Messages[1].MultiContent[1].ImageURL.URL)
 					for _, rule := range []string{tc.instruction, "Thai script", opts.Glossary, opts.SystemPrompt} {
 						require.Contains(t, req.Messages[0].Content, rule)

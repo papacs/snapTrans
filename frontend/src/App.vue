@@ -22,7 +22,7 @@ import {
   Star,
   X
 } from "lucide-vue-next";
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import { useResultTiming } from "./utils/result-timing";
 import FullTranslation from "./components/FullTranslation.vue";
 import RetranslateMenu from "./components/RetranslateMenu.vue";
@@ -77,6 +77,7 @@ import {
   type SelectionRegion,
   type TranslationDirection,
   type TranslationDirectionEvent,
+  type TranslationPreviewEvent,
   type TranslationTokenEvent,
   type WorkflowErrorPayload
 } from "./services/backend";
@@ -92,6 +93,7 @@ import {
   overlayPalette,
   selectedTextPalette,
   sampleCanvasColors,
+  sampleCanvasLuminance,
   selectionBadgePosition,
   wrapTranslationText,
   type Point,
@@ -105,6 +107,7 @@ import {
 import { buildSourceRegions, layoutTranslations, OVERLAY_FONT_FAMILY, type SourceRegion, type OverlayBlock } from "./utils/overlay-layout";
 import { canvasTextMeasurer, leadingMarkerInset, paintTranslationOverlay } from "./utils/overlay-painter";
 import { nativeSelectionBackdrop } from "./utils/selection-backdrop";
+import { anchorVision, compactVisionText, visionRow, visionDocument, type VisionLayout } from "./utils/vision-row";
 import { loadCaptureImage } from "./utils/capture-image";
 import { encodeTemporaryPNG, releaseCanvas } from "./utils/canvas";
 import { createPlainLayout, layoutPlainTranslation, renderPlainTranslationImage, TranslationImageTooLarge } from "./utils/plain-translation";
@@ -138,6 +141,12 @@ const viewport = reactive({ width: window.innerWidth, height: window.innerHeight
 const resultActionsSize = reactive({ width: 320, height: 40 });
 let resultActionsResizeObserver: ResizeObserver | null = null;
 const translationText = ref("");
+const localPreview = ref("");
+const draftRows = ref<string[]>([]);
+const draftLayout = shallowRef<VisionLayout | null>(null);
+const visionBoxes = ref<TextBlockPayload[]>([]);
+const visionSplit = ref(0);
+const displayedTranslation = computed(() => localPreview.value || translationText.value);
 const translationDirection = ref<AppConfig["targetLanguage"]>("to-zh");
 const manualDirection = ref(false);
 const lastImageRegion = ref<SelectionRegion | null>(null);
@@ -334,7 +343,7 @@ function flushTranslationText(): void {
 }
 
 let layoutStream = createPlainLayout();
-function resetTranslationText(): void {
+function resetTranslationText(sameSelection = false): void {
   layoutStream = createPlainLayout();
   if (translationFrame !== null) {
     if (translationFrameUsesTimeout) {
@@ -346,15 +355,22 @@ function resetTranslationText(): void {
   translationFrame = null;
   pendingTranslationText = "";
   translationText.value = "";
+  localPreview.value = "";
+  draftRows.value = [];
+  draftLayout.value = null;
+  if (!sameSelection) {
+    visionBoxes.value = [];
+    visionSplit.value = 0;
+  }
 }
 
-const parsedTranslation = computed(() => parseRegionTranslation(translationText.value, textBlocks.value));
+const parsedTranslation = computed(() => parseRegionTranslation(displayedTranslation.value, textBlocks.value));
 const retainedFields = computed(() => isResultBusy.value ? 0 : parsedTranslation.value.retained?.size ?? 0);
 
 const cleanTranslationText = computed(() => {
   // Vision has no numbered OCR protocol. Dates, quantities, list markers
   // and blank lines belong to the document.
-  if (usesImageInput.value && !textBlocks.value.length) return translationText.value.replace(/\r\n?/g, "\n").trim();
+  if (usesImageInput.value && !textBlocks.value.length) return displayedTranslation.value.replace(/\r\n?/g, "\n").trim();
   const parsed = parsedTranslation.value;
   // Repairs can arrive after later regions, or replace an earlier ID. Match
   // the overlay's latest values and source order when copying region results.
@@ -362,6 +378,41 @@ const cleanTranslationText = computed(() => {
     ? Object.keys(parsed.indexed).map(Number).sort((left, right) => left - right).map(index => parsed.indexed[index]!)
     : parsed.lines;
   return lines.join("\n").trim();
+});
+
+function layoutVisionText(text: string, streaming: boolean) {
+  const rect = resultRect.value;
+  if (!rect || !usesImageInput.value || textBlocks.value.length || !visionBoxes.value.length) return null;
+  if (!text) return null;
+  const anchoredRow = draftLayout.value?.blocks[0]?.key.startsWith("vision-") ?? false;
+  const row = visionRow(visionBoxes.value, rect, text, textMeasurer(), anchoredRow);
+  if (row) return {blocks: row, partial: false, usedDraft: false};
+  if (anchoredRow) return null;
+  return visionDocument(visionBoxes.value, visionRegions.value, text, translationDirection.value,
+    streaming, textMeasurer(), draftRows.value);
+}
+const visionLayout = computed(() => {
+  if (localPreview.value) return draftLayout.value;
+  const next = layoutVisionText(cleanTranslationText.value, isResultBusy.value);
+  return draftLayout.value ? anchorVision(draftLayout.value,next,textMeasurer()) : next;
+});
+const alignedVision = computed(() => visionLayout.value?.blocks);
+const compactVision = computed(() => {
+  const rect = resultRect.value;
+  if (!rect || !usesImageInput.value || textBlocks.value.length || alignedVision.value) return null;
+  return compactVisionText(cleanTranslationText.value, rect, textMeasurer());
+});
+const resultDark = computed(() => {
+  const rect = resultRect.value;
+  if (rect && !settingsOpen.value && !replyOpen.value && !extensionOpen.value) {
+    // Limit readback even when the user selects an entire monitor.
+    const width = Math.min(144, rect.width), height = Math.min(36, rect.height);
+    const light = sampleCanvasLuminance(canvasRef.value, {
+      x: rect.x + (rect.width - width) / 2, y: rect.y + (rect.height - height) / 2, width, height
+    });
+    if (light !== null) return light < .48;
+  }
+  return config.theme === "dark";
 });
 
 const plainTranslationCard = computed(() => {
@@ -377,7 +428,10 @@ const plainResultBox = computed(() => {
   const box = normalizeResultBox(rect, viewport);
   let height = box.height;
   let width = box.width;
-  if (plainTranslationCard.value && phase.value !== "error") {
+  if (compactVision.value && phase.value !== "error") {
+    height = Math.max(rect.height, 36);
+    width = rect.width;
+  } else if (plainTranslationCard.value && phase.value !== "error") {
     width = plainTranslationCard.value.width;
     height = Math.max(height, plainTranslationCard.value.height);
   }
@@ -393,10 +447,12 @@ const plainResultBox = computed(() => {
   return {x:left,y:top,width,height};
 });
 
+const usesSelectionBounds = computed(() => phase.value !== "error" &&
+  (hasTextBlockLayout.value || (usesImageInput.value && showsResultProgress.value)));
 const resultStyle = computed(() => {
   const rect = resultRect.value;
   if (!rect) return {};
-  if (textBlocks.value.length > 0 && phase.value !== "error") {
+  if (usesSelectionBounds.value) {
     return { left: rect.x+"px", top:rect.y+"px", width:rect.width+"px", height:rect.height+"px" };
   }
   const box = plainResultBox.value!;
@@ -410,6 +466,7 @@ const resultStyle = computed(() => {
 });
 
 const resultTextStyle = computed(() => {
+  if (compactVision.value) return {fontSize: "14px", lineHeight: "20px", fontFamily: OVERLAY_FONT_FAMILY};
   if (plainTranslationCard.value) {
     return {fontSize: plainTranslationCard.value.fontSize + "px", lineHeight: plainTranslationCard.value.lineHeight + "px"};
   }
@@ -441,7 +498,7 @@ const resultActionsStyle = computed(() => {
     return {};
   }
 
-  const panel = textBlocks.value.length > 0 && phase.value !== "error" ? rect : plainResultBox.value!;
+  const panel = usesSelectionBounds.value ? rect : plainResultBox.value!;
   const point = toolbarPosition(
     panel,
     viewport,
@@ -539,18 +596,39 @@ function textMeasurer() {
   }
   return measureOverlayText;
 }
-const sourceRegions = computed(() => {
+function regionsFor(blocks: TextBlockPayload[], splitBefore = 0) {
   const rect = resultRect.value;
-  if (!rect) return [];
-  const insets = capture.value?.selectedText ? [] : textBlocks.value.map(block => leadingMarkerInset(canvasRef.value, {
+  if (!rect || !blocks.length) return [];
+  const insets = capture.value?.selectedText ? [] : blocks.map(block => leadingMarkerInset(canvasRef.value, {
     x: rect.x + block.x * rect.width, y: rect.y + block.y * rect.height,
     width: block.width * rect.width, height: block.height * rect.height
   }));
   const absolute = (bounds: Rect) => ({ ...bounds, x: rect.x + bounds.x, y: rect.y + bounds.y });
-  return buildSourceRegions(textBlocks.value, rect, insets, Boolean(capture.value?.selectedText), (bounds, limit, direction) => {
+  return buildSourceRegions(blocks, rect, insets, Boolean(capture.value?.selectedText), (bounds, limit, direction) => {
     const source = absolute(bounds);
     return blankSpaceAfter(canvasRef.value, source, limit, sampleFrozenPalette(source).background, direction);
-  }, bounds => sampleFrozenPalette(absolute(bounds)).insets);
+  }, bounds => sampleFrozenPalette(absolute(bounds)).insets, splitBefore);
+}
+const sourceRegions = computed(() => regionsFor(textBlocks.value));
+const visionRegions = computed(() => {
+  const rect = resultRect.value;
+  if (!rect) return [];
+  return regionsFor(visionBoxes.value, visionSplit.value).map(region => {
+    const b = region.bounds;
+    const bg = sampleFrozenPalette({ ...b, x: rect.x + b.x, y: rect.y + b.y }).background;
+    // A centered call-to-action can contain enough words to resemble prose.
+    // Keep it centered on its colored button and preserve the rounded outline.
+    if (bg && region.indices.length === 1 && b.width < rect.width * .62 &&
+        Math.max(bg.red, bg.green, bg.blue) - Math.min(bg.red, bg.green, bg.blue) > 80) {
+      return { ...region, kind: "label" as const, emphasized: true,
+        fontSize: Math.min(20, Math.round(b.height * .8)), availableWidth: b.width, availableHeight: b.height };
+    }
+    // Adding the lower band must not change the upper band's font size.
+    // Estimate it from the original line, not a new document-wide median.
+    const first = visionBoxes.value[region.indices[0]!]!;
+    const estimated = Math.round(first.height * rect.height * .74);
+    return { ...region, fontSize: estimated >= 13 && estimated <= 16 ? 14 : Math.max(11, Math.min(26, estimated)) };
+  });
 });
 const overlayLayoutCache = new WeakMap<SourceRegion, OverlayBlock>();
 const overlayLayout = computed(() => !textBlocks.value.length ? {blocks: [], truncated: false} :
@@ -580,7 +658,7 @@ function styleOverlayBlock(block: OverlayBlock, rect: Rect) {
   const style = {
     left: block.bounds.x + "px", top: block.bounds.y + "px",
     width: block.bounds.width + "px", height: block.height + "px",
-    fontFamily: OVERLAY_FONT_FAMILY, fontSize: block.fontSize + "px", fontWeight: "400",
+    fontFamily: OVERLAY_FONT_FAMILY, fontSize: block.fontSize + "px", fontWeight: block.emphasized ? "600" : "400",
     lineHeight: block.lineHeight + "px", textAlign: block.align ?? (block.kind === "label" ? "center" as const : "left" as const),
     display: "flex", flexDirection: "column" as const, justifyContent: block.kind === "label" ? "center" : "flex-start",
     whiteSpace: "pre" as const, overflow: "hidden", boxSizing: "border-box" as const,
@@ -596,7 +674,7 @@ const styledRows = new WeakMap<OverlayBlock, ReturnType<typeof styleOverlayBlock
 const visibleOverlayBlocks = computed(() => {
   const rect = resultRect.value;
   if (!rect) return [];
-  return overlayLayout.value.blocks.map(block => {
+  return (alignedVision.value ?? overlayLayout.value.blocks).map(block => {
     let styled = styledRows.get(block);
     if (!styled) {
       styled = styleOverlayBlock(block, rect);
@@ -605,9 +683,11 @@ const visibleOverlayBlocks = computed(() => {
     return styled;
   });
 });
-const hasTextBlockLayout = computed(() => textBlocks.value.length > 0);
+const hasTextBlockLayout = computed(() => textBlocks.value.length > 0 || Boolean(alignedVision.value));
 const startTiming = useResultTiming(() => workflowGeneration.value, () => phase.value, () =>
-  hasReadableResult.value && !showsOriginal.value && (!hasTextBlockLayout.value || visibleOverlayBlocks.value.length > 0));
+  hasReadableResult.value && !showsOriginal.value && (!hasTextBlockLayout.value || visibleOverlayBlocks.value.length > 0),
+  () => visionLayout.value ? (visionLayout.value.partial && !localPreview.value ? "layout_partial" : "layout_original") :
+    compactVision.value ? "layout_compact" : "layout_card", () => resultPanelRef.value);
 
 const hasTranslatedOverlay = computed(
   () => hasTextBlockLayout.value
@@ -621,7 +701,7 @@ const preservesSourcePreview = computed(
   () =>
     showsTranslatedOverlay.value ||
     phase.value === "processing" ||
-    (phase.value === "streaming" && !translationText.value)
+    (phase.value === "streaming" && !displayedTranslation.value)
 );
 
 // The frozen frame is painted as one object-fill canvas. Use exactly the
@@ -684,6 +764,16 @@ onMounted(async () => {
     }),
     onBackendEvent<TextRegionsEvent>("text-regions", payload => {
       if (!isActiveWorkflow(payload)) return;
+      if (payload.source === "image") {
+        if (usesImageInput.value && payload.blocks?.length) {
+          // The next band has its own translation. Never merge its first
+          // line back into the last paragraph already visible above it.
+          visionSplit.value = draftLayout.value && payload.blocks.length > visionBoxes.value.length
+            ? visionBoxes.value.length : 0;
+          visionBoxes.value = payload.blocks;
+        }
+        return;
+      }
       textBlocks.value = payload.blocks ?? [];
       sourceText.value = payload.text ?? "";
     }),
@@ -706,6 +796,25 @@ onMounted(async () => {
       }
       phase.value = "streaming";
     }),
+    onBackendEvent<TranslationPreviewEvent>("translation-preview", (payload) => {
+      if (!isActiveWorkflow(payload) || (!localPreview.value && cleanTranslationText.value)) return;
+      // Keep the complete draft visible while the final stream accumulates separately.
+      if ("rows" in payload) {
+        if (!usesImageInput.value || payload.rows.length !== visionBoxes.value.length) return;
+        if (!manualDirection.value && payload.direction !== "auto") translationDirection.value = payload.direction;
+        const next = anchorVision(draftLayout.value, visionDocument(visionBoxes.value, visionRegions.value, "", translationDirection.value,
+          false, textMeasurer(), payload.rows, true), textMeasurer());
+        if (!next) return;
+        draftLayout.value = next;
+        draftRows.value = payload.rows;
+        localPreview.value = next.blocks.map(block => block.text).join("\n");
+      } else {
+        if (localPreview.value || !payload.token.trim()) return;
+        draftLayout.value = layoutVisionText(payload.token, false);
+        localPreview.value = payload.token;
+      }
+      phase.value = "streaming";
+    }),
     onBackendEvent<TranslationTokenEvent>("translation-token", (payload) => {
       if (!isActiveWorkflow(payload)) {
         return;
@@ -718,6 +827,11 @@ onMounted(async () => {
         return;
       }
       flushTranslationText();
+      if (localPreview.value && !translationText.value.trim()) {
+        phase.value = "partial";
+        return;
+      }
+      localPreview.value = "";
       phase.value = "done";
       if (cleanTranslationText.value) previousResult.value = null;
       if (savedConfig.autoCopy && cleanTranslationText.value) void copyResult(false);
@@ -728,7 +842,7 @@ onMounted(async () => {
       }
       if ((payload.stage === "ocr" || payload.stage === "translation") && !isResultBusy.value) return;
       flushTranslationText();
-      if (payload.stage === "translation" && translationText.value.trim()) {
+      if (payload.stage === "translation" && displayedTranslation.value.trim()) {
         errorMessage.value = payload.message;
         phase.value = "partial";
         return;
@@ -1323,7 +1437,7 @@ function restorePreviousResult(): void {
   const saved = previousResult.value;
   if (!saved || isResultBusy.value) return;
   workflowGeneration.value++;
-  resetTranslationText();
+  resetTranslationText(true);
   translationText.value = saved.raw;
   textBlocks.value = saved.blocks;
   sourceText.value = saved.source;
@@ -1365,7 +1479,7 @@ async function rerunTranslation(action: ResultAction): Promise<void> {
   startTiming(resultMode.value, "retry");
   textBlocks.value = [];
   sourceText.value = "";
-  resetTranslationText();
+  resetTranslationText(true);
   errorMessage.value = screenshotNotice.value = "";
   copied.value = copiedImage.value = expandedTranslation.value = false;
   phase.value = action.target ? "streaming" : "processing";
@@ -1417,7 +1531,7 @@ function renderTranslatedSelectionImage(fullText = false): string | null {
 
   const card = fullText
     ? layoutPlainTranslation(cleanTranslationText.value, Math.max(420, Math.min(880, rect.width)), textMeasurer())
-    : plainTranslationCard.value;
+    : alignedVision.value ? null : plainTranslationCard.value;
   if (card) {
     return renderPlainTranslationImage(card, Math.min(imageRect.width / rect.width, imageRect.height / rect.height));
   }
@@ -1663,7 +1777,7 @@ function replyFromResult(): void {
   <main
     class="relative h-full w-full overflow-hidden bg-transparent"
     :inert="closingCaptureSequence === captureLoadSequence"
-    :class="config.theme === 'dark' ? 'dark text-slate-50' : 'text-slate-950'"
+    :class="resultDark ? 'dark text-slate-50' : 'text-slate-950'"
     @mousedown="onMainMouseDown"
     @contextmenu="onMainContextMenu"
   >
@@ -1794,15 +1908,15 @@ function replyFromResult(): void {
       :aria-busy="isResultBusy"
       class="absolute z-20 overflow-visible transition-[box-shadow,background-color] duration-100 ease-out"
       :class="
-        showsOriginal ? '' : preservesSourcePreview
+        showsOriginal || alignedVision || (usesImageInput && showsResultProgress) ? '' : preservesSourcePreview
           ? (capture?.selectedText ? 'rounded-sm' : 'rounded-sm ring-1 ring-emerald-400/70')
-          : 'rounded-md bg-white p-3 shadow-[0_10px_36px_rgba(15,23,42,0.26)] ring-1 ring-slate-900/5 dark:bg-zinc-950'
+          : [compactVision ? 'px-3 py-1' : 'p-3', 'rounded-lg bg-white shadow-[0_3px_14px_rgba(15,23,42,0.10)] ring-1 ring-slate-900/10 dark:bg-[#20242b] dark:ring-white/15']
       "
       :style="[resultStyle, { transition: showsOriginal ? 'none' : undefined }]"
     >
       <div class="contents" :class="{ invisible: showsOriginal }" :aria-hidden="showsOriginal" data-testid="result-content">
       <div
-        v-if="showsResultProgress"
+        v-if="showsResultProgress && !usesImageInput"
         data-testid="translation-progress"
         role="status"
         aria-live="polite"
@@ -1810,7 +1924,7 @@ function replyFromResult(): void {
       >
         <div
           data-testid="translation-progress-card"
-          class="flex items-center gap-2.5 whitespace-nowrap rounded-xl border border-white/10 bg-slate-950/90 px-4 py-3 text-white shadow-[0_8px_24px_rgba(15,23,42,0.24)] dark:border-zinc-200/60 dark:bg-zinc-100/95 dark:text-zinc-950"
+          class="flex items-center gap-2.5 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-slate-700 shadow-sm dark:border-white/10 dark:bg-[#20242b] dark:text-slate-100"
         >
           <span class="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-emerald-400 border-t-transparent" aria-hidden="true" />
           <span class="text-xs font-medium">{{ resultProgressLabel }}</span>
@@ -1819,14 +1933,14 @@ function replyFromResult(): void {
 
       <div v-if="phase === 'partial'" data-testid="partial-translation" role="alert"
         class="absolute bottom-full left-0 z-40 mb-2 flex max-w-full flex-wrap items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 shadow-sm">
-        <span :title="errorMessage">{{ settingsText.partialTranslation }}</span>
+        <span :title="errorMessage">{{ localPreview ? (settingsLocale === 'en' ? 'Local draft · Refinement failed' : '本地快译 · 精译失败') : settingsText.partialTranslation }}</span>
         <button type="button" class="shrink-0 font-semibold underline" aria-label="Retry translation" @click="retryProcessing">{{ settingsText.retry }}</button>
         <button v-if="canRetryWithOCR" type="button" data-testid="retry-with-ocr" class="shrink-0 font-semibold underline" @click="retryWithOCR">{{ settingsLocale === 'en' ? 'Retry with OCR' : '改用 OCR 重试' }}</button>
       </div>
       <div v-if="screenshotNotice && !expandedTranslation" role="status" class="absolute bottom-0 left-0 z-40 rounded bg-slate-900 px-3 py-2 text-xs text-white">{{ screenshotNotice }}</div>
       <template v-if="hasTextBlockLayout && phase !== 'error'">
         <div v-for="mask in visibleNativeBackdrops" :key="'backdrop-'+mask.index" class="pointer-events-none absolute" :style="{left:mask.rect.x+'px',top:mask.rect.y+'px',width:mask.rect.width+'px',height:mask.rect.height+'px',background:mask.background}" />
-        <div v-for="block in visibleOverlayBlocks" :key="block.key" v-memo="[block]" class="absolute"
+        <div v-for="block in visibleOverlayBlocks" :key="block.key" v-memo="[block]" class="absolute" data-translation-anchor
           :style="block.style" :title="block.truncated ? block.text : undefined"
           :data-testid="block.kind === 'prose' ? 'translation-line' : 'ocr-block'">
           <span v-for="(line, index) in block.lines" :key="index" class="block shrink-0" :style="{ paddingLeft: (index > 0 ? block.indent : 0) + 'px' }">{{ line }}</span>
@@ -1874,9 +1988,10 @@ function replyFromResult(): void {
         <div
           v-else
           data-testid="translation-result"
-          class="h-full overflow-y-auto whitespace-pre-wrap break-words pr-1 text-slate-950 dark:text-slate-100"
+          class="h-full overflow-y-auto whitespace-pre-wrap break-words text-slate-800 dark:text-slate-100"
+          :class="compactVision ? 'flex items-center justify-center' : 'pr-1'"
           :style="resultTextStyle"
-        >{{ cleanTranslationText }}</div>
+        >{{ compactVision ?? cleanTranslationText }}</div>
       </template>
 
       <div v-if="capture?.selectedText && preservesSourcePreview" class="pointer-events-none absolute inset-0 z-20 rounded-sm ring-1 ring-emerald-400/70" />
@@ -1888,10 +2003,28 @@ function replyFromResult(): void {
         ref="resultActionsRef" :inert="expandedTranslation"
         role="group"
         :aria-label="settingsLocale === 'en' ? 'Translation actions' : '译文操作'"
-        class="result-toolbar absolute flex min-h-10 w-max flex-wrap items-center gap-1 rounded-xl border border-slate-200/90 bg-white p-1.5 shadow-[0_8px_28px_rgba(15,23,42,0.18)] dark:border-zinc-700 dark:bg-zinc-950"
+        class="result-toolbar absolute flex w-max flex-wrap items-center gap-0.5 rounded-xl border border-slate-200 bg-white p-1 shadow-[0_2px_5px_rgba(15,23,42,0.05),0_6px_18px_rgba(15,23,42,0.10)] dark:border-white/15 dark:bg-[#20242b]"
         :style="resultActionsStyle"
-        data-testid="result-actions"
+        data-testid="result-actions" data-translation-anchor
       >
+        <div v-if="usesImageInput || (localPreview && isResultBusy)" class="flex shrink-0 items-center justify-center whitespace-nowrap"
+          :class="usesImageInput ? (settingsLocale === 'en' ? 'w-[168px]' : 'w-[124px]') : ''">
+        <span v-if="localPreview && isResultBusy" role="status" data-testid="local-preview-status"
+          class="mx-1 inline-flex h-6 items-center gap-1.5 whitespace-nowrap rounded-md bg-teal-50 px-2 text-xs font-medium text-teal-800 dark:bg-teal-400/10 dark:text-teal-200">
+          <span class="h-1.5 w-1.5 rounded-full bg-teal-600 dark:bg-teal-300" aria-hidden="true" />
+          {{ settingsLocale === 'en' ? 'Local draft · Refining…' : '本地快译 · 精译中' }}
+        </span>
+        <span v-else-if="phase === 'done' && visionLayout?.partial" role="status" data-testid="layout-partial"
+          class="px-2 text-xs text-amber-800 dark:text-amber-300">
+          {{ visionLayout.usedDraft ? (settingsLocale === 'en' ? 'Some drafts retained' : '部分保留快译') :
+             (settingsLocale === 'en' ? 'Some text not placed' : '部分内容未对齐') }}
+        </span>
+        <span v-else-if="isResultBusy" role="status" data-testid="translation-progress"
+          class="text-xs text-slate-600 dark:text-slate-300">{{ resultProgressLabel }}</span>
+        <span v-else-if="phase === 'done'" role="status" class="text-xs font-medium text-teal-800 dark:text-teal-200">
+          {{ settingsLocale === 'en' ? 'Translated' : '翻译完成' }}
+        </span>
+        </div>
         <button v-if="previousResult && !isResultBusy" type="button" data-testid="restore-result"
           class="h-8 rounded-md px-2 text-xs font-medium text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950" @click="restorePreviousResult">
           {{ settingsLocale === 'en' ? 'Previous result' : '恢复上次译文' }}
@@ -1901,7 +2034,8 @@ function replyFromResult(): void {
           class="whitespace-nowrap px-2 text-[11px] text-amber-800 dark:text-amber-300">
           {{ settingsLocale === 'en' ? 'Numbers differ · Original kept (' + retainedFields + ')' : '数字不一致，已保留 ' + retainedFields + ' 行原文' }}
         </span>
-        <button v-if="canViewOriginal" type="button" data-testid="original-preview-hint"
+        <button v-if="canViewOriginal || (usesImageInput && isResultBusy)" type="button" :disabled="!canViewOriginal"
+          :data-testid="canViewOriginal ? 'original-preview-hint' : undefined"
           class="inline-flex h-8 shrink-0 select-none items-center gap-1.5 rounded-md px-2 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-emerald-500"
           :class="showsOriginal ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-zinc-800'"
           :title="settingsLocale === 'en' ? 'Hold here or press Space to see the original' : '按住此处或空格键查看原文，松开恢复译文'"
@@ -1916,12 +2050,13 @@ function replyFromResult(): void {
             <kbd aria-hidden="true" class="rounded border border-current/20 px-1 font-sans text-[10px] leading-4">Space</kbd>
           </template>
         </button>
-        <button v-if="hasResultTools" type="button" class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950" :title="settingsLocale==='en'?'Extension tools':'扩展工具'" :aria-label="settingsLocale==='en'?'Extension tools':'扩展工具'" data-testid="result-extensions" :disabled="isResultBusy" @click="openResultTools"><Sparkles class="h-4 w-4"/></button>
-        <button type="button" class="inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950" data-testid="reply-from-result" :disabled="isResultBusy || (!sourceText.trim() && !lastImageRegion)" @click="replyFromResult"><MessageSquare class="h-3.5 w-3.5" />{{ settingsLocale === 'en' ? 'Reply' : '帮我回复' }}</button>
-        <button v-if="retainedFields || overlayLayout.truncated || (usesImageInput && cleanTranslationText)" type="button" class="whitespace-nowrap px-1 text-xs font-medium text-emerald-700 dark:text-emerald-300"
+        <button v-if="hasResultTools" type="button" class="result-tool w-8" :title="settingsLocale==='en'?'Extension tools':'扩展工具'" :aria-label="settingsLocale==='en'?'Extension tools':'扩展工具'" data-testid="result-extensions" :disabled="isResultBusy" @click="openResultTools"><Sparkles class="h-4 w-4"/></button>
+        <button type="button" class="result-tool" data-testid="reply-from-result" :disabled="isResultBusy || (!sourceText.trim() && !lastImageRegion)" @click="replyFromResult"><MessageSquare class="h-3.5 w-3.5" />{{ settingsLocale === 'en' ? 'Reply' : '帮我回复' }}</button>
+        <button v-if="retainedFields || overlayLayout.truncated || (usesImageInput && (isResultBusy || cleanTranslationText))" type="button" :disabled="!cleanTranslationText" class="result-tool whitespace-nowrap"
           ref="fullTranslationButton" aria-label="Show full translation" @click="expandedTranslation = true">{{ settingsLocale === "en" ? "Full text" : "完整译文" }}</button>
+        <span class="result-divider" aria-hidden="true" />
         <button
-          class="inline-flex h-8 w-8 items-center justify-center rounded-md bg-slate-900 text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white"
+          class="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-teal-700 text-white transition hover:bg-teal-800 dark:bg-teal-300 dark:text-slate-950 dark:hover:bg-teal-200"
           type="button"
           :title="settingsLocale === 'en' ? 'Copy text and close (Ctrl+Enter)' : '复制译文并收起（Ctrl+Enter）'"
           aria-label="Copy translated text"
@@ -1933,7 +2068,7 @@ function replyFromResult(): void {
           <Copy v-else class="h-4 w-4" aria-hidden="true" />
         </button>
         <button
-          class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-800 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-zinc-900 dark:text-slate-100 dark:hover:bg-zinc-800"
+          class="result-tool w-8"
           type="button"
           :title="settingsLocale === 'en' ? 'Copy image and close' : '复制译后图片并收起'"
           aria-label="Copy translated screenshot"
@@ -1944,7 +2079,7 @@ function replyFromResult(): void {
           <ImageIcon v-else class="h-4 w-4" aria-hidden="true" />
         </button>
         <button
-          class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-800 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-zinc-900 dark:text-slate-100 dark:hover:bg-zinc-800"
+          class="result-tool w-8"
           type="button"
           :title="reverseDirectionTitle"
           aria-label="Reverse translation direction"
@@ -1957,8 +2092,10 @@ function replyFromResult(): void {
           :mode="resultMode" :language="ocrOverride ?? savedConfig.ocrLanguage" :target="translationDirection"
           :locale="settingsLocale" :viewport="viewport"
           @target="rerunTranslation({target: $event})" @input="rerunTranslation({input: $event})" @refresh="rerunTranslation({refresh: true})" />
+        <span v-else-if="usesImageInput && isResultBusy" aria-hidden="true" class="h-8 w-8 shrink-0" />
+        <span class="result-divider" aria-hidden="true" />
         <button
-          class="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-800 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-zinc-900 dark:text-slate-100 dark:hover:bg-zinc-800"
+          class="result-tool w-8"
           type="button"
           title="Close"
           aria-label="Close"

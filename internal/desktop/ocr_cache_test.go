@@ -12,6 +12,54 @@ import (
 	"snaptrans/internal/ocr"
 )
 
+func TestCachedVisionLayoutRequiresIdenticalFrozenPixels(t *testing.T) {
+	ctx := context.Background()
+	cfg := config.Default()
+	frame := image.NewRGBA(image.Rect(-20, -10, 100, 80))
+	rect := image.Rect(-10, 2, 80, 60)
+	crop := frame.SubImage(rect).(*image.RGBA)
+	key, err := regionCacheKey(ctx, cfg, crop)
+	require.NoError(t, err)
+	key.region = ocrRegion{captureID: 1, rect: rect}
+	var cache ocrResultCache
+	defer cache.Clear()
+	_, err = cache.Run(ctx, key, func() (ocr.Result, error) {
+		return ocr.Result{Text: "sample", Blocks: []ocr.Block{{Text: "sample", X: .15}}}, nil
+	})
+	require.NoError(t, err)
+	got, ok := cache.cachedLayout(ctx, cfg, crop, 2)
+	require.True(t, ok)
+	require.Equal(t, .15, got.Blocks[0].X)
+	crop.Pix[0]++
+	_, ok = cache.cachedLayout(ctx, cfg, crop, 3)
+	require.False(t, ok)
+	crop.Pix[0]--
+	cfg.OCRLanguage = "th"
+	_, ok = cache.cachedLayout(ctx, cfg, crop, 4)
+	require.False(t, ok)
+}
+
+func TestVisionNativeStripDoesNotReplaceStandardOCR(t *testing.T) {
+	ctx, cfg := context.Background(), config.Default()
+	crop := image.NewRGBA(image.Rect(0, 0, 706, 83))
+	key, err := regionCacheKey(ctx, cfg, crop)
+	require.NoError(t, err)
+	key.region = ocrRegion{1, crop.Rect}
+	key.nativePreview = true
+	var cache ocrResultCache
+	defer cache.Clear()
+	_, err = cache.Run(ctx, key, func() (ocr.Result, error) { return ocr.Result{Text: "draft"}, nil })
+	require.NoError(t, err)
+	_, ok := cache.lookupRegion(key.region, key.settings)
+	require.False(t, ok)
+	_, ok = cache.cachedLayout(ctx, cfg, crop, 2)
+	require.True(t, ok)
+	key.nativePreview = false
+	actual, err := cache.Run(ctx, key, func() (ocr.Result, error) { return ocr.Result{Text: "standard"}, nil })
+	require.NoError(t, err)
+	require.Equal(t, "standard", actual.Text)
+}
+
 func TestOCRCacheAlternatingRegionsAndPrivacy(t *testing.T) {
 	app := NewApp(nil)
 	defer app.lifetimeStop()

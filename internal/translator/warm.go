@@ -19,6 +19,17 @@ func (d *OpenAICompatible) WarmTranslation(ctx context.Context, direction Direct
 	return codex.WarmSession(ctx, d.options.CodexPath, request.Model, request.Messages[0].Content, d.options.CodexReasoningEffort)
 }
 
+// WarmImageTranslation prepares the known screenshot task without a turn.
+// Auto direction is resolved by the vision model, not guessed from OCR.
+func (d *OpenAICompatible) WarmImageTranslation(ctx context.Context, direction Direction) error {
+	if d.options.Provider != "codex" {
+		return d.Warm(ctx)
+	}
+	d = d.forTranslation()
+	prompt := d.imageTranslationPrompt(NormalizeDirection(string(direction)))
+	return codex.WarmSessionRequested(ctx, d.options.CodexPath, d.options.Model, prompt, d.options.CodexReasoningEffort)
+}
+
 // WarmReply prepares only an unused thread for a known reply shape. Replies
 // retain the configured reasoning effort even when fast translation is enabled.
 func (d *OpenAICompatible) WarmReply(ctx context.Context, scene, locale string, withImage bool) error {

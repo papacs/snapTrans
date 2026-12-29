@@ -23,10 +23,15 @@ it("times only visible results and cancels stale frames without logging source c
   const generation = ref(1);
   const phase = ref("processing");
   const visible = ref(false);
+  const panel = document.createElement("div");
+  const line = document.createElement("span");
+  line.dataset.translationAnchor = "";
+  panel.appendChild(line);
   let start!: ReturnType<typeof useResultTiming>;
   const wrapper = mount(defineComponent({
     setup() {
-      start = useResultTiming(() => generation.value, () => phase.value, () => visible.value);
+      start = useResultTiming(() => generation.value, () => phase.value, () => visible.value,
+        () => phase.value === "done" ? "layout_partial" : "layout_original", () => panel);
       return () => h("div");
     }
   }));
@@ -51,7 +56,22 @@ it("times only visible results and cancels stale frames without logging source c
   phase.value = "error";
   visible.value = false;
   await draw();
+  start("image", "release");
+  phase.value = "streaming";
+  visible.value = true;
+  await draw();
+  panel.appendChild(line.cloneNode());
+  phase.value = "done";
+  await draw();
+  start("image", "release");
+  phase.value = "streaming";
+  await draw();
+  line.style.fontSize = "12px";
+  phase.value = "done";
+  await draw();
   wrapper.unmount();
   expect(vi.mocked(reportTranslationTiming).mock.calls.map(([event]) => event.milestone))
-    .toEqual(["first_visible", "done", "cancel", "error"]);
+    .toEqual(["first_visible", "done", "cancel", "error",
+      "first_visible", "layout_original", "done", "layout_partial", "anchors_stable",
+      "first_visible", "layout_original", "done", "layout_partial", "anchors_changed"]);
 });

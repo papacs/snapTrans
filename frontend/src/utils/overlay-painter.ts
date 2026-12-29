@@ -41,7 +41,7 @@ export function paintTranslationOverlay(
     context.clip();
     context.fillStyle = block.palette.backgroundColor;
     context.fillRect(rect.x, rect.y, rect.width, block.height);
-    context.font = "400 " + block.fontSize + "px " + OVERLAY_FONT_FAMILY;
+    context.font = (block.emphasized ? "600 " : "400 ") + block.fontSize + "px " + OVERLAY_FONT_FAMILY;
     context.fillStyle = block.foreground;
     const align = block.align ?? (block.kind === "label" ? "center" : "left");
     context.textAlign = align;

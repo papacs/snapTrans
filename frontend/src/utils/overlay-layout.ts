@@ -24,6 +24,7 @@ export interface SourceRegion {
   availableHeight: number;
   availableWidth?: number;
   fontSize: number;
+  emphasized?: boolean;
   kind: "prose" | "label";
   align?: "left" | "right";
   rows?: SourceRegion[];
@@ -119,6 +120,7 @@ export function buildSourceRegions(
   nativeSelection = false,
   clearSpace?: (bounds: Rect, limit: number, direction: "below" | "right") => number,
   ruleInsets?: (bounds: Rect) => RuleInsets | undefined,
+  splitBefore = 0,
 ): SourceRegion[] {
   const entries = blocks.map((block, index) => {
     const mapped = mapOCRBlockToSelection(block, {
@@ -181,6 +183,7 @@ export function buildSourceRegions(
     const merge =
       previous &&
       last &&
+      (last.index < splitBefore) === (entry.index < splitBefore) &&
       previous.kind === "prose" &&
       !entry.marker &&
       !hasNeighbor(last.rect) && !hasNeighbor(entry.rect) &&
@@ -438,7 +441,7 @@ export function layoutTranslations(
     const shortSource = region.indices.length === 1 && !prose(sources[region.indices[0]!]!.text, region.bounds);
     const fitShortText = region.kind === "label" || shortSource;
     let fontSize =
-      region.kind === "label" && !region.multiline
+      region.kind === "label" && !region.multiline && !region.emphasized
         ? Math.min(
             region.fontSize,
             fontSizeForTranslationBlock(text, bounds),
