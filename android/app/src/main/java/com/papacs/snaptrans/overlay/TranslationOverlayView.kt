@@ -18,6 +18,7 @@ internal class TranslationOverlayView(
     private val onInk: (Int) -> Unit,
 ) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val imageBounds = Rect()
     private val offset = IntArray(2)
     private val frame = Matrix()
     private val inverse = Matrix()
@@ -31,6 +32,7 @@ internal class TranslationOverlayView(
 
     fun freeze(image: Bitmap, rows: List<ReadingRow>) {
         bitmap = image
+        imageBounds.set(0, 0, image.width, image.height)
         slots = rows.map { Slot(it, image) }
         invalidate()
     }
@@ -58,7 +60,7 @@ internal class TranslationOverlayView(
         transform(image)
         canvas.save()
         canvas.concat(frame)
-        canvas.drawBitmap(image, null, Rect(0,0,image.width,image.height), paint)
+        canvas.drawBitmap(image, null, imageBounds, paint)
         if (!original) {
             for ((i,s) in slots.withIndex()) {
                 if (s.draw(canvas)) onInk(i)
@@ -134,7 +136,6 @@ internal class TranslationOverlayView(
                 .setAlignment(if(centered) Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL)
                 .setIncludePad(false)
                 .setLineSpacing(0f,1.0f)
-                .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
                 .build()
             val changedLines = layout?.let { it.lineCount != next.lineCount } ?: false
             overflow = changedLines || !simple || next.lineCount > r.lines || next.height > rect.height ||

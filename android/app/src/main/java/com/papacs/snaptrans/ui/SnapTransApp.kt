@@ -49,7 +49,7 @@ internal fun SnapTransApp(
                 Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                     Text(if (running) "回到要阅读的应用" else "一只手翻译当前屏幕",
                         fontSize=21.sp,lineHeight=29.sp,fontWeight=FontWeight.Bold,color=Color.White)
-                    Text("轻点悬浮按钮翻整屏，直接拖动换位置。\n长按后上下滑动选段，松手翻译。\n按住「原文」对照，点 × 继续操作。",fontSize=14.sp,lineHeight=22.sp,color=Color(0xFFD3E6EE))
+                    Text("轻点悬浮按钮翻整屏，直接拖动换位置。\n长按后上下滑动选段，松手翻译。\n按住「原文」对照，轻点 × 退出。\n长按 × 上下拖动工具栏。",fontSize=14.sp,lineHeight=22.sp,color=Color(0xFFD3E6EE))
                     Button(onClick=if (running) stop else if (ready) start else download,
                         enabled=running || ready || !downloading,
                         modifier=Modifier.fillMaxWidth().heightIn(min=52.dp),

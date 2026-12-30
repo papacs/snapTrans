@@ -37,9 +37,17 @@ internal class ReaderView(
     private val more = action("逐段","逐段") {
         if (detail) fold() else if (single) request(null) else inspect(0)
     }
-    private val status = action("识别中","移动工具栏到另一侧") { moveBar(!atTop) }
-    private val exit = action("×","收起译文") { dismiss() }
+    private val status = action("识别中","移动工具栏到另一侧") {
+        val toTop = barTop() + actions.height / 2f >= height / 2f
+        dragTop = null
+        moveBar(toTop)
+    }
+    private val exit = action("×","轻点收起译文，长按上下拖动工具栏") { dismiss() }
+    private var dragTop: Float? = null
+    private val handle = ToolbarHandle(exit, ::barTop) { dragTop = placeBar(it) }
     private val sourceLine = label(14,Color.rgb(70,88,105))
+    // The service overlay uses a platform theme without an AppCompat activity.
+    @SuppressLint("AppCompatCustomView")
     private val targetLine = object : TextView(context) {
         override fun onDraw(canvas: android.graphics.Canvas) {
             super.onDraw(canvas)
@@ -105,18 +113,19 @@ internal class ReaderView(
         exit.background=rounded(navy,context.dp(24))
         exit.setTextColor(Color.WHITE)
         exit.textSize=25f
+        exit.setOnTouchListener(handle)
         val controls=listOf(status,compare,more,exit)
         for(c in if(left) controls.reversed() else controls) {
             actions.addView(c,if(c===status) LinearLayout.LayoutParams(0,context.dp(48),1f) else touchSize())
         }
         moveBar(false)
         val pad=context.dp(12)
-        addView(panel,LayoutParams(-1,-2,Gravity.BOTTOM).apply { setMargins(pad,0,pad,0) })
+        addView(panel,LayoutParams(-1,-2,Gravity.BOTTOM).apply { setMargins(pad,pad,pad,pad) })
         setOnApplyWindowInsetsListener { _, insets ->
             @Suppress("DEPRECATION")
             val top=if(Build.VERSION.SDK_INT>=30) insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()).top else insets.systemWindowInsetTop
             @Suppress("DEPRECATION")
-            val bottom=if(Build.VERSION.SDK_INT>=30) insets.getInsets(WindowInsets.Type.systemBars()).bottom else insets.systemWindowInsetBottom
+            val bottom=if(Build.VERSION.SDK_INT>=30) insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()).bottom else insets.systemWindowInsetBottom
             val lp=panel.layoutParams as LayoutParams
             lp.topMargin=top+pad
             lp.bottomMargin=bottom+pad
@@ -156,6 +165,23 @@ internal class ReaderView(
         setOnClickListener { run() }
     }
     private fun touchSize()=LinearLayout.LayoutParams(context.dp(48),context.dp(48))
+
+    private fun barTop() = panel.y + actions.top
+
+    // Anchor the controls, not the top of the optional paragraph sheet.
+    private fun placeBar(top: Float): Float {
+        val lp = panel.layoutParams as LayoutParams
+        val minY = lp.topMargin.toFloat()
+        val maxY = (height - lp.bottomMargin - panel.height).toFloat().coerceAtLeast(minY)
+        panel.y = (top - actions.top).coerceIn(minY, maxY)
+        return barTop()
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        val top = dragTop
+        if (top == null) panel.translationY = 0f else placeBar(top)
+    }
 
     private fun moveBar(top:Boolean) {
         atTop=top
@@ -244,6 +270,10 @@ internal class ReaderView(
         if(detail && i<0) { fold();return }
         if(i<0) { dismiss();return }
         if(i !in rows.indices) return
+        if (!detail && dragTop != null && !handle.tracking) {
+            val below = barTop() + actions.height / 2f < height / 2f
+            if (below != atTop) moveBar(below)
+        }
         detail=true
         index=i
         if(single && ink.focus!=i) request(i)
@@ -285,11 +315,11 @@ internal class ReaderView(
     }
     override fun dispatchTouchEvent(e:MotionEvent):Boolean {
         if(e.actionMasked==MotionEvent.ACTION_DOWN) pressY=e.y
-        if(e.actionMasked==MotionEvent.ACTION_UP && e.y-pressY>context.dp(54) && !detail) {
+        if(e.actionMasked==MotionEvent.ACTION_UP && !handle.tracking && e.y-pressY>context.dp(54) && !detail) {
             dismiss()
             return true
         }
         return super.dispatchTouchEvent(e)
     }
-    fun release() { ink.release(); rows=emptyList() }
+    fun release() { handle.cancel(); ink.release(); rows=emptyList() }
 }
