@@ -5,5 +5,7 @@
   "display": "standalone",
   "background_color": "#0b0e0d",
   "theme_color": "#0b0e0d",
-  "icons": []
+  "icons": [
+    { "src": "/assets/android-icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
 }
