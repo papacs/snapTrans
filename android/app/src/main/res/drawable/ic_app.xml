@@ -1,4 +1,15 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
-    <path android:fillColor="#2563EB" android:pathData="M8,4h32a4,4 0,0 1,4 4v32a4,4 0,0 1,-4 4h-32a4,4 0,0 1,-4 -4v-32a4,4 0,0 1,4 -4z" />
-    <path android:fillColor="#FFFFFF" android:pathData="M12,13h15v4h-5c-0.7,4.2 -2.4,7.7 -5,10.5 1.5,1.1 3.2,2 5.2,2.7l-1.6,3.7c-2.6,-0.9 -4.8,-2.1 -6.7,-3.6 -1.4,0.9 -3,1.8 -4.8,2.5v-4.4c0.7,-0.4 1.4,-0.8 2,-1.2 -1.1,-1.4 -2,-2.9 -2.8,-4.6l3.5,-1.6c0.6,1.2 1.3,2.3 2.1,3.3 1.8,-2 3,-4.4 3.7,-7.3h-7.6v-4zM29,19h4.5l6.5,16h-4.5l-1.2,-3.4h-6.7l-1.2,3.4h-4.4zM31,22.9l-2.1,5h4.1z" />
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp" android:height="32dp"
+    android:viewportWidth="64" android:viewportHeight="64">
+    <!-- Two overlapping speech bubbles. Letterforms are paths at every density. -->
+    <path android:fillColor="#BCFA78"
+        android:pathData="M12,4H31Q41,4 41,14V28Q41,38 31,38H19L9,45Q6,47 6,43V36Q1,33 1,27V15Q1,4 12,4Z" />
+    <path android:fillColor="#073F3E" android:fillType="evenOdd"
+        android:pathData="M8.5,13H30V27H8.5Z M13,17V23H25.5V17Z" />
+    <path android:fillColor="#073F3E" android:pathData="M17,9H21.5V32H17Z" />
+    <path android:strokeColor="#075B53" android:strokeWidth="3.5" android:strokeLineJoin="round"
+        android:fillColor="#FFFFFF"
+        android:pathData="M37,22H52Q62,22 62,32V45Q62,51 57,54V60Q57,63 54,61L45,55H37Q27,55 27,45V32Q27,22 37,22Z" />
+    <path android:fillColor="#075B53" android:fillType="evenOdd"
+        android:pathData="M33.2,49L41.4,28.5H47.5L55.7,49H50.1L48.6,44.7H40.1L38.6,49Z M41.6,40.6H47.1L44.35,33Z" />
 </vector>

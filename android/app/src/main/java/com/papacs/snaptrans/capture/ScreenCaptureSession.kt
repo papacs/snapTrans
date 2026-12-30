@@ -38,6 +38,9 @@ class ScreenCaptureSession(
     private val captureThread = HandlerThread("snaptrans-capture").apply { start() }
     private val handler = Handler(captureThread.looper)
     private val closed = AtomicBoolean(false)
+    // Captures are serialized. Publish the key before resuming the request.
+    @Volatile internal var frameKey: String? = null
+        private set
     private val pending = CaptureRequestSlot<CancellableContinuation<ResourceLease<Bitmap>>>()
     private var reader: ImageReader? = null
     @Volatile private var projection: MediaProjection? = null
@@ -193,6 +196,9 @@ class ScreenCaptureSession(
     private fun Image.toBitmap(): Bitmap {
         val plane = planes.first()
         val pixels = packRgbaPlane(plane.buffer, width, height, plane.pixelStride, plane.rowStride)
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        digest.update(pixels.duplicate())
+        frameKey = "${width}x$height:" + java.util.Base64.getEncoder().encodeToString(digest.digest())
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         try {
             bitmap.copyPixelsFromBuffer(pixels)

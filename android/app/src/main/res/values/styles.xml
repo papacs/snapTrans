@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <color name="launcher_green">#075B53</color>
     <style name="Theme.SnapTrans" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:statusBarColor">#F7F8FC</item>
         <item name="android:navigationBarColor">#F7F8FC</item>
-        <item name="android:colorAccent">#2563EB</item>
+        <item name="android:colorAccent">@color/launcher_green</item>
     </style>
 </resources>

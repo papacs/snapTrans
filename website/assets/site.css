@@ -335,3 +335,18 @@ h1, h2, h3, p { margin-top: 0; }
 .support-code a { display: inline-block; margin: 4px 9px; color: #315620; font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
 .support-panel .support-help { margin: 18px 0 0; color: #627059; font-size: 12px; line-height: 1.8; }
 @media (max-width: 540px) { .support-panel { padding: 23px; }.support-panel h3 { font-size: 24px; } }
+
+/* Keep both installers in the first screen. Give the phone download priority on narrow screens. */
+.hero-actions .android-download { gap: 10px; }
+.phone-copy { display: none; }
+.availability + .availability { margin-top: 6px; }
+@media (max-width: 760px), (pointer: coarse) and (max-width: 960px) {
+  .hero-copy .desktop-copy { display: none; }
+  .hero-copy .phone-copy { display: block; }
+  .hero-actions .android-download { order: -1; color: var(--ink); background: var(--signal); border-color: transparent; }
+  .hero-actions .windows-download { color: #fff; background: transparent; border-color: #54716b; }
+  .hero-actions .button { flex: 1 0 auto; gap: 8px; }
+}
+@media (max-width: 405px) {
+  .hero-actions .button { width: 100%; }
+}

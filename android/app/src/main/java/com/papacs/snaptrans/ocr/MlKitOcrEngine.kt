@@ -48,12 +48,13 @@ class MlKitOcrEngine : AutoCloseable {
                         }
                         val result = completed.result
                         val scale = input.scaleToScreen
-                        val regions = result.textBlocks.flatMap { block ->
+                        val regions = result.textBlocks.flatMapIndexed { index, block ->
                             block.lines.mapNotNull { line ->
                                 val rect = line.boundingBox ?: return@mapNotNull null
                                 ScreenRegion(
                                     id = 0,
                                     source = line.text,
+                                    paragraph = index,
                                     bounds = IntRect(
                                         left = (rect.left * scale).toInt(),
                                         top = (rect.top * scale).toInt(),

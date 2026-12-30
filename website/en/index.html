@@ -4,9 +4,9 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#0b0e0d" />
-    <meta name="description" content="Select text or drag over any Windows app. snapTrans runs OCR locally and streams the translation over the original. Try the interactive demo or download the stable version." />
+    <meta name="description" content="Translate English to Chinese on Android with a floating button, or select a region on Windows. Download snapTrans and read translations in place." />
     <meta property="og:title" content="snapTrans — Translate text in place on Windows" />
-    <meta property="og:description" content="Select text or drag over any Windows app. snapTrans runs OCR locally and streams the translation over the original. Try the interactive demo or download the stable version." />
+    <meta property="og:description" content="Translate English to Chinese on Android with a floating button, or select a region on Windows. Download snapTrans and read translations in place." />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://snaptrans.heyluckyme.com/en/" />
     <meta property="og:image" content="https://snaptrans.heyluckyme.com/assets/cover-en.png" />
@@ -20,8 +20,8 @@
     <link rel="alternate" hreflang="x-default" href="https://snaptrans.heyluckyme.com/" />
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
     <link rel="manifest" href="/site.webmanifest" />
-    <link rel="stylesheet" href="/assets/site.css?v=20261218" />
-    <title>snapTrans — Translate text in place on Windows</title>
+    <link rel="stylesheet" href="/assets/site.css?v=android021" />
+    <title>snapTrans — Screen translation for Windows and Android</title>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
@@ -30,7 +30,7 @@
         <a class="brand" href="/en/" aria-label="snapTrans home"><span class="brand-mark" aria-hidden="true"><i></i><i></i></span><span>snapTrans</span></a>
         <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" data-nav-toggle><span></span><span></span><span class="sr-only">Open navigation</span></button>
         <nav class="site-nav" id="site-nav" aria-label="Main navigation" data-nav>
-          <a href="#workflow">Shortcuts</a><a href="#features">Preview</a><a href="#privacy">Privacy</a><a href="#pricing">Sponsor</a><a href="/en/support">Support</a><a class="lang-switch" href="/" lang="zh-CN">中文</a><a class="nav-download" href="https://github.com/papacs/snapTrans/releases/latest" rel="noreferrer">Download stable <span>↗</span></a>
+          <a href="#workflow">Shortcuts</a><a href="#features">Preview</a><a href="#privacy">Privacy</a><a href="#pricing">Sponsor</a><a href="/en/support">Support</a><a class="lang-switch" href="/" lang="zh-CN">中文</a><a class="nav-download" href="https://github.com/papacs/snapTrans/releases/latest" rel="noreferrer">Windows <span>↗</span></a>
         </nav>
       </div>
     </header>
@@ -39,14 +39,16 @@
       <section class="hero">
         <div class="shell hero-grid">
           <div class="hero-copy">
-            <p class="eyebrow">Windows 10 / 11 · x64 <span>MIT license</span></p>
-            <h1>Select text.<br /><em>Read it in place.</em></h1>
-            <p class="hero-lead">Press <kbd>Alt + Q</kbd> and drag over a page, image or app. Release to run local OCR and watch the translation appear right over the text.</p>
+            <p class="eyebrow">Windows · Android <span>MIT license</span></p>
+            <h1>Translate once.<br /><em>Read in place.</em></h1>
+            <p class="hero-lead desktop-copy">On Windows, press <kbd>Alt + Q</kbd> and drag to translate a selection. On Android, tap the floating button to read the screen in Chinese.</p>
+            <p class="hero-lead phone-copy">Tap the floating button to translate your screen from English to Chinese. Drag it to either edge to keep it out of the way.</p>
             <div class="hero-actions">
-              <a class="button button-light" href="https://github.com/papacs/snapTrans/releases/tag/v0.2.1">Get stable v0.2.1 <span aria-hidden="true">↓</span></a>
-              <a class="button button-line" href="https://github.com/papacs/snapTrans">GitHub <span aria-hidden="true">↗</span></a>
+              <a class="button button-light windows-download" href="https://github.com/papacs/snapTrans/releases/tag/v0.2.1">Windows v0.2.1 <span aria-hidden="true">↓</span></a>
+              <a class="button button-line android-download" href="/android" rel="noreferrer"><img src="/assets/android-icon.svg" alt="" width="26" height="26" />Android APK <span aria-hidden="true">↓</span></a>
             </div>
-            <p class="availability">Translation requires a provider. <a href="#features">Source preview v0.3.0-preview.22 →</a></p>
+            <p class="availability">Android 8.0+ preview · <a href="/en/support#android">Install &amp; update →</a></p>
+            <p class="availability desktop-copy">Windows requires a provider. <a href="#features">Source preview →</a> · <a href="https://github.com/papacs/snapTrans">GitHub ↗</a></p>
           </div>
           <figure class="reader" aria-label="Compare a translation with its source">
             <div class="reader-bar" lang="en"><span>FIELD NOTES</span><span>VOL. 07 &nbsp; / &nbsp; LAKES</span></div>

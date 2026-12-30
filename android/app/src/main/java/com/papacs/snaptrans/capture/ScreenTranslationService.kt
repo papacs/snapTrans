@@ -18,14 +18,11 @@ import androidx.core.content.getSystemService
 import com.papacs.snaptrans.MainActivity
 import com.papacs.snaptrans.R
 import com.papacs.snaptrans.config.SettingsRepository
-import com.papacs.snaptrans.core.EnglishTextSelector
-import com.papacs.snaptrans.core.TranslationCoordinator
-import com.papacs.snaptrans.core.TranslationState
+import com.papacs.snaptrans.core.ReaderEngine
+import com.papacs.snaptrans.core.ReaderSession
 import com.papacs.snaptrans.core.ResourceLease
-import com.papacs.snaptrans.network.OpenAITranslationClient
-import com.papacs.snaptrans.ocr.BitmapOptimizer
-import com.papacs.snaptrans.ocr.MlKitOcrEngine
-import com.papacs.snaptrans.ocr.OcrBitmap
+import android.os.SystemClock
+import android.util.Log
 import com.papacs.snaptrans.overlay.OverlayController
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
@@ -38,7 +35,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -48,26 +44,30 @@ class ScreenTranslationService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var settingsRepository: SettingsRepository
     private lateinit var overlay: OverlayController
-    private lateinit var ocr: MlKitOcrEngine
-    private val coordinator = TranslationCoordinator(OpenAITranslationClient())
+    private lateinit var engine: ReaderEngine
+    private var reader: ReaderSession? = null
+    private var released: Long? = null
+    private var drag: Float? = null
     private var captureSession: ScreenCaptureSession? = null
     private var task: Job? = null
     private val requestGeneration = AtomicLong(0)
     private val projectionGeneration = AtomicLong(0)
-    @Volatile private var state: TranslationState = TranslationState.Idle
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
         settingsRepository = SettingsRepository(this)
-        ocr = MlKitOcrEngine()
-        overlay = OverlayController(this, ::toggleTranslation)
+        engine = ReaderEngine(scope)
+        overlay = OverlayController(this, settingsRepository, { beginRead() }, ::select, ::release, ::cancelAndClear) { reader?.request(it) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> startProjection(intent)
-            ACTION_TOGGLE -> if (captureSession == null) openSetup() else toggleTranslation()
+            ACTION_TOGGLE -> if (captureSession == null) { openSetup(); stopSelf() }
+                else if (task != null || reader != null) cancelAndClear()
+                else { beginRead(fromTile = true); release(SystemClock.elapsedRealtime()) }
+            ACTION_REPOSITION -> if (captureSession != null) overlay.reposition(settingsRepository.load().leftHand) else stopSelf()
             ACTION_STOP -> stopSelf()
         }
         return START_NOT_STICKY
@@ -99,134 +99,75 @@ class ScreenTranslationService : Service() {
                     if (projectionGeneration.get() == projectionId) stopSelf()
                 }
             }
-            overlay.attach()
+            overlay.attach(settingsRepository.load().leftHand)
             running.value = true
-            setState(TranslationState.Idle)
+            notifyStatus("轻点翻整屏，拖动换位置，长按后滑动选段")
         }.onFailure {
             notifyStatus("无法启动屏幕捕获：${it.userMessage()}")
             stopSelf()
         }
     }
 
-    private fun toggleTranslation() {
-        when (state) {
-            TranslationState.Idle, is TranslationState.Error -> translateCurrentScreen()
-            else -> cancelAndClear()
+    private fun beginRead(fromTile: Boolean = false) {
+        val capture = captureSession ?: return
+        val settings = settingsRepository.load()
+        val generation = requestGeneration.incrementAndGet()
+        drag = null
+        released = null
+        overlay.hideForCapture()
+        task = scope.launch {
+            var source: ResourceLease<Bitmap>? = null
+            try {
+                // A quick settings panel takes longer to collapse than the small trigger.
+                delay(if (fromTile) 360 else 55)
+                withTimeout(2600) { source = capture.capture() }
+                if (generation != requestGeneration.get()) return@launch
+                val view = overlay.show()
+                val next = ReaderSession(scope,engine,settings,view)
+                reader = next
+                drag?.let(next::select)
+                released?.let(next::release)
+                val lease = requireNotNull(source)
+                source = null
+                next.start(lease, capture.frameKey)
+                released?.let { Log.i("snapTrans","frame_after_release_ms=${SystemClock.elapsedRealtime()-it}") }
+            } catch (_: TimeoutCancellationException) {
+                if (requestGeneration.get() == generation) fail("截屏超时，请重试")
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (requestGeneration.get() == generation) fail("无法读取画面，请检查截屏授权")
+            } finally {
+                source?.close()
+                if (requestGeneration.get() == generation) task = null
+            }
         }
     }
 
-    private fun translateCurrentScreen() {
-        val session = captureSession ?: return
-        val settings = settingsRepository.load()
-        if (!settings.isConfigured) {
-            setTemporaryError("请先配置翻译接口")
-            openSetup()
-            return
-        }
-        task?.cancel()
-        val generation = requestGeneration.incrementAndGet()
-        setState(TranslationState.Capturing)
-        task = scope.launch {
-            var sourceBitmap: ResourceLease<Bitmap>? = null
-            var optimizedBitmap: OcrBitmap? = null
-            try {
-                overlay.clearTranslations()
-                overlay.hideForCapture()
-                delay(140)
-                withTimeout(2_500) { sourceBitmap = session.capture() }
-                if (requestGeneration.get() != generation) return@launch
-                overlay.restoreBubble()
-                setState(TranslationState.Recognizing)
+    private fun select(dp: Float) {
+        drag = dp
+        reader?.select(dp)
+    }
 
-                val source = requireNotNull(sourceBitmap)
-                val optimized = withContext(Dispatchers.Default) {
-                    BitmapOptimizer.forOcr(source).also { optimizedBitmap = it }
-                }
-                source.close()
-                sourceBitmap = null
-                val recognized = withTimeout(20_000) { ocr.recognize(optimized) }
-                optimized.pixels.close()
-                optimizedBitmap = null
-                if (requestGeneration.get() != generation) return@launch
-                val regions = EnglishTextSelector.select(recognized)
-                if (regions.isEmpty()) {
-                    setTemporaryError("当前屏幕未发现英文")
-                    return@launch
-                }
+    private fun release(at: Long) {
+        released = at
+        reader?.release(at)
+    }
 
-                setState(TranslationState.Translating(0, regions.size))
-                val result = coordinator.translate(settings, regions) { partial, completed, total ->
-                    scope.launch {
-                        if (requestGeneration.get() == generation && state is TranslationState.Translating) {
-                            overlay.showTranslations(partial)
-                            setState(TranslationState.Translating(completed, total), notify = false)
-                        }
-                    }
-                }
-                if (requestGeneration.get() != generation) return@launch
-                if (result.isEmpty()) {
-                    setTemporaryError("没有可显示的译文")
-                } else {
-                    overlay.showTranslations(result)
-                    setState(TranslationState.Showing(result.size))
-                }
-            } catch (_: TimeoutCancellationException) {
-                if (requestGeneration.get() == generation) {
-                    overlay.clearTranslations()
-                    overlay.restoreBubble()
-                    setTemporaryError("截图或文字识别超时，请重试")
-                }
-            } catch (_: CancellationException) {
-                if (requestGeneration.get() == generation) {
-                    overlay.clearTranslations()
-                    overlay.restoreBubble()
-                    setState(TranslationState.Idle)
-                }
-            } catch (error: Throwable) {
-                if (requestGeneration.get() == generation) {
-                    overlay.clearTranslations()
-                    overlay.restoreBubble()
-                    setTemporaryError(error.userMessage())
-                }
-            } finally {
-                optimizedBitmap?.pixels?.close()
-                sourceBitmap?.close()
-            }
-        }
+    private fun fail(message: String) {
+        cancelAndClear()
+        overlay.error(message)
     }
 
     private fun cancelAndClear() {
         requestGeneration.incrementAndGet()
         task?.cancel()
         task = null
-        overlay.clearTranslations()
-        overlay.restoreBubble()
-        setState(TranslationState.Idle)
-    }
-
-    private fun setTemporaryError(message: String) {
-        val generation = requestGeneration.get()
-        val error = TranslationState.Error(message.take(80))
-        setState(error)
-        scope.launch {
-            delay(1_600)
-            if (requestGeneration.get() == generation && state === error) setState(TranslationState.Idle)
-        }
-    }
-
-    private fun setState(value: TranslationState, notify: Boolean = true) {
-        state = value
-        overlay.setState(value)
-        if (notify) notifyStatus(
-            when (value) {
-                TranslationState.Idle -> "悬浮按钮已就绪"
-                TranslationState.Capturing -> "正在截取当前屏幕"
-                TranslationState.Recognizing -> "正在本地识别英文"
-                is TranslationState.Translating -> "正在翻译 ${value.completed}/${value.total}"
-                is TranslationState.Showing -> "已显示 ${value.count} 条译文"
-                is TranslationState.Error -> value.message
-            },
-        )
+        overlay.clear()
+        reader?.close()
+        reader = null
+        released = null
+        drag = null
     }
 
     private fun startAsForeground(text: String) {
@@ -288,9 +229,10 @@ class ScreenTranslationService : Service() {
         requestGeneration.incrementAndGet()
         task?.cancel()
         overlay.detach()
+        reader?.close()
         captureSession?.close()
         captureSession = null
-        ocr.close()
+        engine.close()
         scope.cancel()
         super.onDestroy()
     }
@@ -301,13 +243,14 @@ class ScreenTranslationService : Service() {
         super.onConfigurationChanged(newConfig)
         cancelAndClear()
         captureSession?.onDisplayChanged()
-        overlay.onDisplayChanged()
+        overlay.reposition(settingsRepository.load().leftHand)
     }
 
     private fun Throwable.userMessage(): String = message?.takeIf { it.isNotBlank() } ?: "未知错误"
 
     companion object {
         const val ACTION_START = "com.papacs.snaptrans.action.START"
+        const val ACTION_REPOSITION = "com.papacs.snaptrans.action.REPOSITION"
         const val ACTION_TOGGLE = "com.papacs.snaptrans.action.TOGGLE"
         const val ACTION_STOP = "com.papacs.snaptrans.action.STOP"
         const val EXTRA_RESULT_CODE = "projection_result_code"

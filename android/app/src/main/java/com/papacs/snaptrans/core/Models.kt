@@ -14,6 +14,9 @@ data class ScreenRegion(
     val id: Int,
     val source: String,
     val bounds: IntRect,
+    val paragraph: Int = -1,
+    val lines: Int = 1,
+    val lineHeight: Int = bounds.height,
 )
 
 data class TranslatedRegion(

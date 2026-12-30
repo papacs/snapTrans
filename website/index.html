@@ -4,9 +4,9 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#0b0e0d" />
-    <meta name="description" content="选中文字，或按 Alt + Q 框选网页、图片和桌面软件。snapTrans 在 Windows 上本地识别文字，在原选区流式显示译文。体验原文对照，下载稳定版。" />
-    <meta property="og:title" content="snapTrans — Windows 截图翻译，框选后原位阅读" />
-    <meta property="og:description" content="选中文字，或按 Alt + Q 框选网页、图片和桌面软件。snapTrans 在 Windows 上本地识别文字，在原选区流式显示译文。体验原文对照，下载稳定版。" />
+    <meta name="description" content="Windows 截图框选翻译，Android 轻点悬浮按钮翻整屏。下载 snapTrans，体验手机本地英译中和原位对照。" />
+    <meta property="og:title" content="snapTrans — Windows 与 Android 屏幕翻译" />
+    <meta property="og:description" content="Windows 截图框选翻译，Android 轻点悬浮按钮翻整屏。下载 snapTrans，体验手机本地英译中和原位对照。" />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://snaptrans.heyluckyme.com/" />
     <meta property="og:image" content="https://snaptrans.heyluckyme.com/assets/cover-zh.png" />
@@ -20,8 +20,8 @@
     <link rel="alternate" hreflang="x-default" href="https://snaptrans.heyluckyme.com/" />
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
     <link rel="manifest" href="/site.webmanifest" />
-    <link rel="stylesheet" href="/assets/site.css?v=20261218" />
-    <title>snapTrans — Windows 截图翻译，框选后原位阅读</title>
+    <link rel="stylesheet" href="/assets/site.css?v=android021" />
+    <title>snapTrans — Windows 与 Android 屏幕翻译</title>
   </head>
   <body>
     <a class="skip-link" href="#main">跳到主要内容</a>
@@ -30,7 +30,7 @@
         <a class="brand" href="/" aria-label="snapTrans 首页"><span class="brand-mark" aria-hidden="true"><i></i><i></i></span><span>snapTrans</span></a>
         <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" data-nav-toggle><span></span><span></span><span class="sr-only">打开导航</span></button>
         <nav class="site-nav" id="site-nav" aria-label="主导航" data-nav>
-          <a href="#workflow">快捷键</a><a href="#features">预览版</a><a href="#privacy">隐私</a><a href="#pricing">开源与赞助</a><a href="/support">帮助</a><a class="lang-switch" href="/en/" lang="en">EN</a><a class="nav-download" href="https://github.com/papacs/snapTrans/releases/latest" rel="noreferrer">下载稳定版 <span>↗</span></a>
+          <a href="#workflow">快捷键</a><a href="#features">预览版</a><a href="#privacy">隐私</a><a href="#pricing">开源与赞助</a><a href="/support">帮助</a><a class="lang-switch" href="/en/" lang="en">EN</a><a class="nav-download" href="https://github.com/papacs/snapTrans/releases/latest" rel="noreferrer">Windows 版 <span>↗</span></a>
         </nav>
       </div>
     </header>
@@ -39,14 +39,16 @@
       <section class="hero">
         <div class="shell hero-grid">
           <div class="hero-copy">
-            <p class="eyebrow">Windows 10 / 11 · x64 <span>MIT 开源</span></p>
-            <h1>框选屏幕，<br /><em>译文就在原处。</em></h1>
-            <p class="hero-lead">按 <kbd>Alt + Q</kbd> 框住网页、图片或软件里的文字。松开鼠标，snapTrans 在本机识别文字，译文逐步出现在选区内。</p>
+            <p class="eyebrow">Windows · Android <span>MIT 开源</span></p>
+            <h1>轻点或框选，<br /><em>译文就在原处。</em></h1>
+            <p class="hero-lead desktop-copy">Windows 上按 <kbd>Alt + Q</kbd> 框选翻译。Android 上轻点悬浮按钮翻整屏，长按后滑动选段，松手就译。</p>
+            <p class="hero-lead phone-copy">轻点悬浮按钮，整屏英文原位翻成中文。直接拖到屏幕两侧，长按后滑动选段。</p>
             <div class="hero-actions">
-              <a class="button button-light" href="https://github.com/papacs/snapTrans/releases/tag/v0.2.1">下载稳定版 v0.2.1 <span aria-hidden="true">↓</span></a>
-              <a class="button button-line" href="https://github.com/papacs/snapTrans">GitHub <span aria-hidden="true">↗</span></a>
+              <a class="button button-light windows-download" href="https://github.com/papacs/snapTrans/releases/tag/v0.2.1">Windows 稳定版 <span aria-hidden="true">↓</span></a>
+              <a class="button button-line android-download" href="/android" rel="noreferrer"><img src="/assets/android-icon.svg" alt="" width="26" height="26" />下载 Android APK <span aria-hidden="true">↓</span></a>
             </div>
-            <p class="availability">翻译需配置模型服务。 <a href="#features">查看源码预览版 v0.3.0-preview.22 →</a></p>
+            <p class="availability">Android 8.0+ 预览版 · <a href="/support#android">安装与升级说明 →</a></p>
+            <p class="availability desktop-copy">Windows 版需配置模型服务。 <a href="#features">查看源码预览版 →</a> · <a href="https://github.com/papacs/snapTrans">GitHub ↗</a></p>
           </div>
           <figure class="reader" aria-label="原文与译文对照示例">
             <div class="reader-bar" lang="en"><span>FIELD NOTES</span><span>VOL. 07 &nbsp; / &nbsp; LAKES</span></div>
