@@ -339,7 +339,22 @@ h1, h2, h3, p { margin-top: 0; }
 /* Keep both installers in the first screen. Give the phone download priority on narrow screens. */
 .hero-actions .android-download { gap: 10px; }
 .phone-copy { display: none; }
-.availability + .availability { margin-top: 6px; }
+.download-panel + .availability { margin-top: 6px; }
+.android-qr { margin: 0; text-align: center; color: #d6e8df; font-size: 13px; }
+.android-qr img { display: block; border-radius: 9px; margin-bottom: 6px; }
+@media (min-width: 961px), (min-width: 761px) and (not (pointer: coarse)) {
+  .download-panel {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 148px;
+    gap: 22px;
+    align-items: start;
+    max-width: 430px;
+    margin-top: 28px;
+  }
+  .hero-actions { display: grid; margin: 0 0 14px; }
+  .hero-actions .button { justify-content: space-between; }
+  .android-download span { margin-left: auto; }
+}
 @media (max-width: 760px), (pointer: coarse) and (max-width: 960px) {
   .hero-copy .desktop-copy { display: none; }
   .hero-copy .phone-copy { display: block; }
